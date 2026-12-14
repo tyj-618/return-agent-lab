@@ -1,19 +1,17 @@
-"""Application service for ephemeral, owner-scoped conversations."""
+"""Orchestrate turns without holding a SQLite write transaction during inference."""
+import logging
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
-from threading import Lock
-from typing import ContextManager, Protocol
+from dataclasses import replace
+from datetime import timedelta
 from uuid import uuid4
 
-from . import store
+from . import store, tools
 from .api_runtime import DemoModel, PreviewAgent
-
-
-def utc_now():
-    return datetime.now(timezone.utc)
+from .session_store import (
+    Attempt, Conversation, MemorySessions, ServiceError, SessionRepository, utc_now,
+)
 
 
 def demo_connection():
@@ -27,48 +25,8 @@ def demo_connection():
         raise
 
 
-class ServiceError(Exception):
-    def __init__(self, status, code, message):
-        super().__init__(message)
-        self.status = status
-        self.code = code
-
-
-@dataclass
-class Conversation:
-    owner: str
-    session_id: str = field(default_factory=lambda: uuid4().hex)
-    version: int = 0
-    history: list = field(default_factory=list)
-    reply: str | None = None
-    preview: dict | None = None
-    receipts: dict = field(default_factory=dict)
-
-
-class SessionRepository(Protocol):
-    def add(self, session: Conversation) -> None: ...
-    def access(self, sid: str, owner: str) -> ContextManager[Conversation]: ...
-
-
-class MemorySessions:
-    def __init__(self):
-        self.entries = {}
-
-    def add(self, session):
-        self.entries[session.session_id] = (session, Lock())
-
-    @contextmanager
-    def access(self, sid, owner):
-        entry = self.entries.get(sid)
-        if entry is None or entry[0].owner != owner:
-            raise ServiceError(404, "SESSION_NOT_FOUND", "会话不存在")
-        session, lock = entry
-        with lock:
-            yield session
-
-
 class SessionService:
-    def __init__(self, model=None, sessions=None, clock=utc_now, connect=demo_connection):
+    def __init__(self, model=None, sessions: SessionRepository | None = None, clock=utc_now, connect=demo_connection):
         self.model = DemoModel() if model is None else model
         self.sessions = MemorySessions() if sessions is None else sessions
         self.clock = clock
@@ -88,43 +46,44 @@ class SessionService:
                     reply=session.reply, preview=deepcopy(preview))
 
     def read(self, sid, owner):
-        with self.sessions.access(sid, owner) as session:
-            return self._view(session)
+        return self._view(self.sessions.get(sid, owner))
 
     def message(self, sid, owner, key, text, version, trace_id):
-        with self.sessions.access(sid, owner) as session:
-            payload = (text, version)
-            if key in session.receipts:
-                previous, response = session.receipts[key]
-                if previous != payload:
-                    raise ServiceError(409, "KEY_CONFLICT", "同一幂等键的请求内容不同")
-                return response
-            if version != session.version:
-                raise ServiceError(409, "VERSION_CONFLICT", "请重新读取会话版本")
-
-            candidate = replace(session, version=session.version + 1)
+        op = Attempt.message(sid, owner, key, text, version, trace_id)
+        acquired = self.sessions.acquire(op)
+        if isinstance(acquired, dict):
+            return acquired
+        try:
+            candidate = replace(acquired, version=version + 1)
             reason = None
             if text == "确认提交":
-                reply = "请使用独立的确认操作。本版本仅支持预览，未提交申请。"
+                candidate.reply = "请使用独立的确认操作。本版本仅支持预览，未提交申请。"
+                turn = [{"role": "user", "content": text},
+                        {"role": "assistant", "content": candidate.reply}]
             else:
-                reply, history, preview, reason = self._run(session, text, trace_id)
-                candidate.history = history
-                candidate.preview = preview
-            candidate.reply = reply
+                history = self.sessions.load_history(op)
+                candidate.reply, turn, candidate.preview, reason = self._run(
+                    owner, history, text, trace_id
+                )
             response = dict(self._view(candidate), trace_id=trace_id, reason_code=reason)
-            # Publish only after the turn and response have succeeded, under the session lock.
-            session.history, session.preview = candidate.history, candidate.preview
-            session.reply, session.version = candidate.reply, candidate.version
-            session.receipts[key] = (payload, response)
+            self.sessions.commit(op, turn, response)
             return response
+        except Exception:
+            try:
+                self.sessions.fail(op)
+            except ServiceError:
+                # A storage outage can also prevent cleanup. The lease bounds recovery.
+                logging.getLogger(__name__).warning("Release failed: trace=%s", trace_id)
+            raise
 
-    def _run(self, session, text, trace_id):
+    def _run(self, owner, history, text, trace_id):
         try:
             with closing(self.connect()) as conn:
                 conn.execute("PRAGMA query_only = ON")
-                agent = PreviewAgent(self.model, conn, session.owner, trace_id, self.clock)
+                agent = PreviewAgent(self.model, conn, owner, trace_id, self.clock)
                 # Agent appends messages. Publish this turn only after a final answer.
-                agent.messages.extend(deepcopy(session.history))
+                agent.messages.extend(history)
+                start = len(agent.messages)
                 try:
                     result = agent.run(text)
                 except (store.StoreError, sqlite3.Error):
@@ -141,13 +100,14 @@ class SessionService:
                 preview = None
                 if agent.preview_at and agent.pending_plan:
                     plan = agent.pending_plan
-                    line = store.get_order_line(conn, plan["order_line_id"], session.owner)
-                    if line is None:
+                    line = store.get_order_line(conn, plan["order_line_id"], owner)
+                    # Reject changes during inference. Submission must still revalidate in its transaction.
+                    if line is None or tools.compute_plan_hash(line, plan["quantity"]) != plan["plan_hash"]:
                         raise ServiceError(409, "PLAN_CHANGED", "订单已变化，请重新预览")
                     preview = dict(preview_id=uuid4().hex, product_name=line["product_name"],
                                    order_line_id=plan["order_line_id"], quantity=plan["quantity"],
                                    policy_version=plan["policy_version"],
                                    expires_at=agent.preview_at + timedelta(minutes=30))
-                return result["text"], deepcopy(agent.messages[1:]), preview, agent.reason_code
+                return result["text"], agent.messages[start:], preview, agent.reason_code
         except (store.StoreError, sqlite3.Error) as exc:
             raise ServiceError(503, "STORE_UNAVAILABLE", "订单存储暂不可用") from exc

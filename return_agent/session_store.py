@@ -1,0 +1,270 @@
+"""Session snapshots and request ownership. No connection survives a repository call."""
+import hashlib
+import json
+import sqlite3
+from contextlib import closing, contextmanager
+from copy import deepcopy
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from threading import Lock
+from typing import Protocol
+from uuid import uuid4
+
+from . import store
+
+LEASE = timedelta(seconds=90)
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def _encode(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                      default=lambda dt: dt.isoformat().replace("+00:00", "Z"))
+
+
+def _decode_preview(preview):
+    if preview:
+        preview["expires_at"] = datetime.fromisoformat(preview["expires_at"])
+    return preview
+
+
+class ServiceError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+@dataclass
+class Conversation:
+    owner: str
+    session_id: str = field(default_factory=lambda: uuid4().hex)
+    version: int = 0
+    reply: str | None = None
+    preview: dict | None = None
+    # Only the memory implementation embeds history and successful receipts.
+    history: list = field(default_factory=list)
+    receipts: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Attempt:
+    sid: str
+    owner: str
+    key: str
+    version: int
+    digest: str
+    trace_id: str
+    attempt_id: str = field(default_factory=lambda: uuid4().hex)
+
+    @classmethod
+    def message(cls, sid, owner, key, text, version, trace_id):
+        payload = _encode(dict(action="message", text=text, expected_version=version))
+        return cls(sid, owner, key, version, hashlib.sha256(payload.encode()).hexdigest(), trace_id)
+
+
+class SessionRepository(Protocol):
+    def add(self, session: Conversation) -> None: ...
+    def get(self, sid: str, owner: str) -> Conversation: ...
+    def acquire(self, op: Attempt) -> Conversation | dict: ...
+    def load_history(self, op: Attempt) -> list: ...
+    def commit(self, op: Attempt, turn: list, response: dict) -> None: ...
+    def fail(self, op: Attempt) -> None: ...
+
+
+def _check_key(op, digest):
+    if digest is not None and digest != op.digest:
+        raise ServiceError(409, "KEY_CONFLICT", "同一幂等键的请求内容不同")
+
+
+def _check_version(op, session):
+    if op.version != session.version:
+        raise ServiceError(409, "VERSION_CONFLICT", "请重新读取会话版本")
+
+
+def _busy():
+    return ServiceError(409, "SESSION_BUSY", "会话正在处理中，请稍后重试")
+
+
+def _lost():
+    return ServiceError(409, "LEASE_LOST", "执行权已失效，请重新读取会话")
+
+
+class MemorySessions:
+    """Process-local alternative. Per-session locks guard only repository calls."""
+    def __init__(self):
+        self.entries = {}
+        self.active = {}
+        self.digests = {}
+
+    def add(self, session):
+        self.entries[session.session_id] = (session, Lock())
+
+    @contextmanager
+    def access(self, sid, owner):
+        entry = self.entries.get(sid)
+        if entry is None or entry[0].owner != owner:
+            raise ServiceError(404, "SESSION_NOT_FOUND", "会话不存在")
+        session, lock = entry
+        with lock:
+            yield session
+
+    def get(self, sid, owner):
+        with self.access(sid, owner) as s:
+            return Conversation(owner, sid, s.version, s.reply, deepcopy(s.preview))
+
+    def acquire(self, op):
+        with self.access(op.sid, op.owner) as s:
+            key = (op.sid, op.key)
+            _check_key(op, self.digests.get(key))
+            if op.key in s.receipts:
+                return deepcopy(s.receipts[op.key])
+            _check_version(op, s)
+            if op.sid in self.active:
+                raise _busy()
+            self.active[op.sid] = op.attempt_id
+            self.digests[key] = op.digest
+            return Conversation(s.owner, op.sid, s.version, s.reply, deepcopy(s.preview))
+
+    def load_history(self, op):
+        with self.access(op.sid, op.owner) as s:
+            return deepcopy(s.history)
+
+    def commit(self, op, turn, response):
+        with self.access(op.sid, op.owner) as s:
+            if self.active.get(op.sid) != op.attempt_id or s.version != op.version:
+                raise _lost()
+            s.history.extend(deepcopy(turn))
+            s.version, s.reply = response["version"], response["reply"]
+            s.preview = deepcopy(response["preview"])
+            s.receipts[op.key] = deepcopy(response)
+            del self.active[op.sid]
+
+    def fail(self, op):
+        with self.access(op.sid, op.owner):
+            if self.active.get(op.sid) == op.attempt_id:
+                del self.active[op.sid]
+
+
+class SQLiteSessions:
+    def __init__(self, path, *, clock=utc_now, seed_new=False):
+        if str(path) == ":memory:":
+            raise ValueError("SQLiteSessions requires a file")
+        self.path = Path(path)
+        self.clock = clock
+        with closing(self.connect()) as db:
+            store.init_schema(db, seed_new=seed_new)
+
+    def connect(self):
+        return store.connect(self.path)
+
+    @contextmanager
+    def _db(self, *, write=False):
+        try:
+            with closing(self.connect()) as db:
+                if write:
+                    with store.transaction(db):
+                        yield db
+                else:
+                    yield db
+        except (sqlite3.Error, store.StoreError) as exc:
+            raise ServiceError(503, "STORE_UNAVAILABLE", "会话存储暂不可用") from exc
+
+    def _now(self):
+        return self.clock().astimezone(timezone.utc)
+
+    def add(self, session):
+        with self._db(write=True) as db:
+            now = self._now().isoformat()
+            db.execute("""INSERT INTO chat_sessions(session_id,owner_id,created_at,updated_at)
+                          VALUES (?,?,?,?)""", (session.session_id, session.owner, now, now))
+
+    @staticmethod
+    def _get(db, sid, owner):
+        row = db.execute("SELECT * FROM chat_sessions WHERE session_id=? AND owner_id=?",
+                         (sid, owner)).fetchone()
+        if row is None:
+            raise ServiceError(404, "SESSION_NOT_FOUND", "会话不存在")
+        preview = _decode_preview(json.loads(row["preview_json"])) if row["preview_json"] else None
+        return Conversation(owner, sid, row["version"], row["last_reply"], preview)
+
+    def get(self, sid, owner):
+        with self._db() as db:
+            return self._get(db, sid, owner)
+
+    def acquire(self, op):
+        with self._db(write=True) as db:
+            session = self._get(db, op.sid, op.owner)
+            row = db.execute("SELECT * FROM operations WHERE session_id=? AND op_key=?",
+                             (op.sid, op.key)).fetchone()
+            if row:
+                _check_key(op, row["payload_digest"])
+                if row["status"] == "succeeded":
+                    receipt = json.loads(row["response_json"])
+                    _decode_preview(receipt["preview"])
+                    return receipt
+            _check_version(op, session)
+            # Sample after BEGIN IMMEDIATE, never before waiting for the writer.
+            instant = self._now()
+            now = instant.isoformat()
+            db.execute("""UPDATE operations SET status='expired', lease_until=NULL, updated_at=?
+                          WHERE session_id=? AND status='processing' AND lease_until<=?""",
+                       (now, op.sid, now))
+            if db.execute("SELECT 1 FROM operations WHERE session_id=? AND status='processing'",
+                          (op.sid,)).fetchone():
+                raise _busy()
+            db.execute("""
+                INSERT INTO operations(session_id,op_key,action,payload_digest,status,
+                                       trace_id,attempt_id,lease_until,created_at,updated_at)
+                VALUES (?,?,'message',?,'processing',?,?,?,?,?)
+                ON CONFLICT(session_id,op_key) DO UPDATE SET
+                    status='processing', trace_id=excluded.trace_id, attempt_id=excluded.attempt_id,
+                    lease_until=excluded.lease_until, updated_at=excluded.updated_at
+                WHERE operations.status IN ('expired','failed')
+            """, (op.sid, op.key, op.digest, op.trace_id, op.attempt_id,
+                  (instant + LEASE).isoformat(), now, now))
+            return session
+
+    def load_history(self, op):
+        # Immutable completed turns, bounded to the version acquired in phase A.
+        with self._db() as db:
+            rows = db.execute("""SELECT messages_json FROM chat_turns
+                                 WHERE session_id=? AND turn_no<=? ORDER BY turn_no""",
+                              (op.sid, op.version)).fetchall()
+        return [m for row in rows for m in json.loads(row[0])]
+
+    def commit(self, op, turn, response):
+        messages = _encode(turn)
+        preview = _encode(response["preview"]) if response["preview"] else None
+        receipt = _encode(response)
+        with self._db(write=True) as db:
+            now = self._now().isoformat()
+            changed = db.execute("""
+                UPDATE chat_sessions SET version=version+1,state=?,preview_json=?,last_reply=?,updated_at=?
+                WHERE session_id=? AND owner_id=? AND version=?
+            """, (response["state"], preview, response["reply"], now, op.sid, op.owner, op.version))
+            if changed.rowcount != 1:
+                raise _lost()
+            db.execute("""INSERT INTO chat_turns(session_id,turn_no,messages_json,created_at)
+                          VALUES (?,?,?,?)""", (op.sid, op.version + 1, messages, now))
+            # The unique partial index makes the processing row the sole owner.
+            # Failed fencing rolls back both preceding writes.
+            done = db.execute("""
+                UPDATE operations SET status='succeeded', response_json=?, lease_until=NULL, updated_at=?
+                WHERE session_id=? AND op_key=? AND attempt_id=? AND status='processing'
+                      AND lease_until>?
+            """, (receipt, now, op.sid, op.key, op.attempt_id, self._now().isoformat()))
+            if done.rowcount != 1:
+                raise _lost()
+
+    def fail(self, op):
+        with self._db(write=True) as db:
+            now = self._now().isoformat()
+            db.execute("""
+                UPDATE operations SET status=CASE WHEN lease_until<=? THEN 'expired' ELSE 'failed' END,
+                    lease_until=NULL, updated_at=?
+                WHERE session_id=? AND op_key=? AND attempt_id=? AND status='processing'
+            """, (now, now, op.sid, op.key, op.attempt_id))

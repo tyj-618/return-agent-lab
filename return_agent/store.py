@@ -4,7 +4,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SESSION_SCHEMA = SCHEMA_PATH.with_name("schema_v2.sql")
 _REQUIRED_TABLES = ("order_lines", "return_requests", "confirmations")
 
 SEED_CREATED_AT = "2026-10-01T00:00:00Z"
@@ -60,58 +61,78 @@ def connect(path=":memory:"):
             if parent:
                 os.makedirs(parent, exist_ok=True)
         conn = sqlite3.connect(path)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA busy_timeout = 5000")
+        except sqlite3.Error:
+            conn.close()
+            raise
     except (sqlite3.Error, OSError) as e:
         raise _to_store_error(e, "connect") from e
     return conn
 
 
-def init_schema(conn):
+def _apply_schema(conn, path):
+    # executescript can implicitly commit a pending transaction. Execute each
+    # complete statement separately so DDL and user_version roll back together.
+    statement = ""
+    for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            conn.execute(statement)
+            statement = ""
+    if statement.strip():
+        raise StoreError(f"不完整的迁移语句：{path.name}")
+
+
+def init_schema(conn, *, seed_new=False):
     try:
         conn.execute("PRAGMA foreign_keys = ON")
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-
-        if version == 0:
-            placeholders = ",".join("?" for _ in _REQUIRED_TABLES)
-            rows = conn.execute(
-                f"SELECT name FROM sqlite_master WHERE type='table' "
-                f"AND name IN ({placeholders})",
-                _REQUIRED_TABLES,
-            ).fetchall()
-            if rows:
-                names = ", ".join(sorted(r[0] for r in rows))
-                raise StoreError(
-                    f"检测到旧版数据库（user_version=0，但已存在表：{names}）；"
-                    "请删除旧库后重建（例如 rm -f return_agent/data/demo.db）"
-                )
-        elif version != SCHEMA_VERSION:
-            raise StoreError(
-                f"数据库 schema 版本不匹配（现有 {version}，期望 {SCHEMA_VERSION}）；"
-                "请删除旧库后重建"
-            )
-
-        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-    except sqlite3.Error as e:
+        with transaction(conn):
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (0, 1, SCHEMA_VERSION):
+                raise StoreError(f"不支持的数据库版本 {version}，拒绝迁移")
+            tables = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )}
+            if version == 0:
+                if tables:
+                    raise StoreError("非空数据库缺少版本号，拒绝迁移")
+                _apply_schema(conn, SCHEMA_PATH)
+            elif not set(_REQUIRED_TABLES).issubset(tables):
+                raise StoreError("缺少原始业务表，拒绝迁移")
+            if version == SCHEMA_VERSION:
+                if not {"chat_sessions", "chat_turns", "operations"}.issubset(tables):
+                    raise StoreError("缺少会话表")
+                return
+            _apply_schema(conn, SESSION_SCHEMA)
+            if seed_new and version == 0:
+                _seed_rows(conn)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    except (sqlite3.Error, OSError) as e:
         raise _to_store_error(e, "init_schema") from e
+
+
+def _seed_rows(conn):
+    conn.executemany(
+        "INSERT OR IGNORE INTO order_lines (order_id, order_line_id, owner_id, "
+        "product_name, status, days_since_delivery, purchased_qty, reserved_qty, "
+        "returnable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        SEED_ORDER_LINES,
+    )
+    conn.executemany(
+        "INSERT OR IGNORE INTO return_requests (request_id, owner_id, order_line_id, "
+        "quantity, policy_version, status, confirmation_id, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
+        [row + (SEED_CREATED_AT,) for row in SEED_RETURN_REQUESTS],
+    )
 
 
 def seed_demo_data(conn):
     try:
         with conn:
-            conn.executemany(
-                "INSERT OR IGNORE INTO order_lines (order_id, order_line_id, owner_id, "
-                "product_name, status, days_since_delivery, purchased_qty, reserved_qty, "
-                "returnable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                SEED_ORDER_LINES,
-            )
-            conn.executemany(
-                "INSERT OR IGNORE INTO return_requests (request_id, owner_id, order_line_id, "
-                "quantity, policy_version, status, confirmation_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
-                [row + (SEED_CREATED_AT,) for row in SEED_RETURN_REQUESTS],
-            )
+            _seed_rows(conn)
     except sqlite3.Error as e:
         raise _to_store_error(e, "seed_demo_data") from e
 

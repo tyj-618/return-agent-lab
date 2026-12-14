@@ -1,0 +1,5 @@
+-r requirements.txt
+fastapi==0.168.0
+uvicorn==0.56.0
+pydantic==2.14.4
+httpx==0.28.1

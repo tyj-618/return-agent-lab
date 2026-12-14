@@ -1,0 +1,82 @@
+"""Read-only Agent configuration and offline model for the local HTTP demo."""
+import json
+import logging
+from copy import deepcopy
+from uuid import uuid4
+
+from . import store
+from .agent import Agent
+from .tool_schemas import TOOL_SCHEMAS
+from .trace import Tracer
+
+READ_TOOLS = frozenset({"query_orders", "get_return_policy", "preview_return_request"})
+PROMPT = (
+    "你是退货预览助手。只查询本人的订单和规则，信息不全或有歧义时先澄清。"
+    "必须使用 preview_return_request 判断可退性和数量。仅依据工具结果回答，"
+    "不能提交，也不能声称已经提交。请用中文简洁回复。"
+)
+
+
+class PreviewAgent(Agent):
+    allowed_tools = READ_TOOLS
+    tool_schemas = [deepcopy(t) for t in TOOL_SCHEMAS if t["function"]["name"] in READ_TOOLS]
+
+    def __init__(self, model, conn, owner, trace_id, wall_clock):
+        super().__init__(model, conn, owner, ApiTrace(trace_id), system_prompt=PROMPT)
+        self.wall_clock = wall_clock
+        self.preview_at = None
+        self.reason_code = None
+
+    def _execute(self, call):
+        result, clear = super()._execute(call)
+        error = result["error"] or {}
+        if error.get("code") in {"TIMEOUT", "STORE_UNAVAILABLE"}:
+            raise store.StoreError(error["code"])
+        if call.get("name") == "preview_return_request":
+            # Only the last attempt in this turn may produce a usable preview.
+            self.preview_at = self.wall_clock() if result["ok"] else None
+            self.reason_code = error.get("code") if error.get("category") == "business" else None
+            if not result["ok"]:
+                self.pending_plan = None
+        return result, clear
+
+
+class ApiTrace(Tracer):
+    """Log only diagnostic metadata, never conversation text."""
+
+    def __init__(self, trace_id):
+        self.run_id = trace_id
+
+    def _write(self, step, type_, **fields):
+        logging.getLogger(__name__).debug("trace=%s step=%s event=%s", self.run_id, step, type_)
+
+    def close(self):
+        pass
+
+
+def tool_call(name, **args):
+    return {"tool_calls": [{"id": uuid4().hex, "name": name, "arguments": args,
+                            "arguments_raw": json.dumps(args)}]}
+
+
+class DemoModel:
+    """Stateless script for one documented example, with no network fallback."""
+    model = "scripted"
+
+    def chat(self, messages, tools, timeout=None):
+        last = messages[-1]
+        if last["role"] == "user":
+            if last["content"] == "我想退一件蓝色短袖":
+                return tool_call("query_orders")
+            return {"text": "本地脚本示例：请输入“我想退一件蓝色短袖”。"}
+        result = json.loads(last["content"])
+        if not result["ok"]:
+            return {"text": result["error"]["message"]}
+        data = result["data"]
+        if isinstance(data, list):
+            matches = [r for r in data if r["product_name"] == "蓝色 T 恤"]
+            if len(matches) != 1:
+                return {"text": "请提供具体订单行号。"}
+            return tool_call("preview_return_request",
+                             order_line_id=matches[0]["order_line_id"], quantity=1)
+        return {"text": data["summary"] + "。仅供预览，尚未提交。"}

@@ -1,6 +1,7 @@
 import json
 import time
 import uuid
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 from . import store, tools
@@ -62,6 +63,8 @@ def _summarize(result):
 
 
 class Agent:
+    tool_schemas = TOOL_SCHEMAS
+    allowed_tools = KNOWN_TOOLS
     max_turns = MAX_TURNS
     max_tool_calls = MAX_TOOL_CALLS
     timeout_seconds = TIMEOUT_SECONDS
@@ -213,7 +216,10 @@ class Agent:
             call_timeout = min(self.llm_call_timeout_seconds, remaining)
             started = self.clock()
             try:
-                response = self.llm.chat(self.messages, TOOL_SCHEMAS, timeout=call_timeout)
+                # Give each model call its own copy of the shared tool definitions.
+                response = self.llm.chat(
+                    self.messages, deepcopy(self.tool_schemas), timeout=call_timeout
+                )
             except LLMError as e:
                 attempts += 1
                 if self._remaining() > 0 and attempts <= self.max_llm_retries:
@@ -235,7 +241,7 @@ class Agent:
 
         self._tools_used.append(name)
         should_clear = False
-        if name not in KNOWN_TOOLS:
+        if name not in self.allowed_tools:
             result = _system_error("INVALID_TOOL_CALL", f"未知工具：{name}")
         elif call.get("parse_error") or not isinstance(args, dict):
             result = _system_error("INVALID_TOOL_CALL", "工具参数无法解析")

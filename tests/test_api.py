@@ -43,6 +43,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.demo_path = Path(tmp.name) / "sessions.db"
         self.connect = lambda: store.connect(str(Path(tmp.name) / "test.db"))
         with closing(self.connect()) as db:
             store.init_schema(db)
@@ -223,7 +224,8 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await self.send()).json()["preview"])
 
     async def test_default_demo(self):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()),
+        app = create_app(db_path=self.demo_path)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://test") as client:
             sid = (await client.post("/v1/sessions", json={})).json()["session_id"]
             res = await client.post(f"/v1/sessions/{sid}/messages",

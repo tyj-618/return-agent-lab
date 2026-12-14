@@ -1,5 +1,6 @@
 """Local-only HTTP demo. Start with uvicorn return_agent.api:create_app --factory."""
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -8,7 +9,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from .service import ServiceError, SessionService, demo_connection, utc_now
+from .service import SessionService, demo_connection
+from .session_store import SQLiteSessions, ServiceError, utc_now
+
+DEFAULT_DB = Path(__file__).parent / "data" / "sessions.db"
 
 
 class Health(BaseModel):
@@ -67,8 +71,12 @@ def failure(status, code, message, trace_id):
 
 
 def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=None,
-               connect=demo_connection):
-    app = FastAPI(title="Return Agent · Local Preview", version="R02")
+               connect=None, db_path=DEFAULT_DB):
+    if sessions is None:
+        sessions = SQLiteSessions(db_path, clock=clock, seed_new=True)
+    if connect is None:
+        connect = sessions.connect if isinstance(sessions, SQLiteSessions) else demo_connection
+    app = FastAPI(title="Return Agent · Local Preview", version="R03")
     service = SessionService(model=model, sessions=sessions, clock=clock, connect=connect)
 
     @app.exception_handler(RequestValidationError)
@@ -83,11 +91,11 @@ def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=Non
     def health() -> Health:
         return Health(status="ok")
 
-    @app.post("/v1/sessions", status_code=201, responses={422: {"model": Error}})
+    @app.post("/v1/sessions", status_code=201, responses={422: {"model": Error}, 503: {"model": Error}})
     def create(body: CreateSession, owner: str = Depends(identity)) -> SessionInfo:
         return SessionInfo.model_validate(service.create(owner))
 
-    @app.get("/v1/sessions/{session_id}", responses={404: {"model": Error}})
+    @app.get("/v1/sessions/{session_id}", responses={404: {"model": Error}, 503: {"model": Error}})
     def read(session_id: str, owner: str = Depends(identity)) -> SessionView:
         return SessionView.model_validate(service.read(session_id, owner))
 

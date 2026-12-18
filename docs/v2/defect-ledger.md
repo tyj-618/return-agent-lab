@@ -54,3 +54,13 @@ schema_v3.sql 增加 BEFORE INSERT 触发器，禁止复用既有编号和覆盖
 **与既有校验的关系**　V2-D007 在模型回复后比较订单哈希，V2-D008 将复核延伸到最终写事务。V2-D011 修正两次比较使用的商品名来源。在事务提交后仍可能改名，R04-B 正式提交时须在业务写事务中重新校验商品名称及方案。
 
 **验证**　运行 `python -m unittest tests.test_persistence -k product_rename -v`。test_product_rename_before_reply 和 test_product_rename_between_repeated_previews 在进入提交前拒绝改名。test_product_rename_between_recheck_and_commit 验证事务内拒绝。三项均核对会话版本、历史、预览和成功回执不变，失败操作无成功响应。正常名称、原 plan 契约、CLI 闭环分别由 test_persist_original_tool_snapshot、test_allowed_returns_plan、test_cli_flow_on_upgraded_file 覆盖。
+
+## V2-D012 · 消费状态缺少确认绑定
+
+R04-B 本地临时库实验。v3 成功预览后直接执行 `UPDATE previews SET status='consumed'`，test_binding_immutable 预期的 IntegrityError 未发生。原外键允许空值，终态触发器只限制离开终态，没有约束进入 consumed。v3 HTTP 尚不能执行该写入。v4 禁止直接插入已绑定预览，消费时核对已使用的确认和申请，随后禁止解绑。test_unbound_v3_consumption_cannot_be_imported 还复现了初版迁移放行异常旧行，现拒绝迁移并保留版本 3。以上回归通过。
+
+## V2-D013 · 替换更新转移确认绑定
+
+R04-B 实现期间，test_replace_cannot_steal_binding 使用固定时钟在两个会话生成同一订单的相同预览，确认第一条后直接对第二条执行 `UPDATE OR REPLACE`，使用第一条的确认编号并改为 consumed。修复前未抛 IntegrityError。唯一键冲突可导致原行被替换，V2-D010 的插入保护不覆盖该更新。v4 现在在 UPDATE 前检查确认编号是否已绑定，回归验证写入失败且原两行分别保持 consumed、active。该实验使用直接 SQL，HTTP 不接受 confirmation_id。
+
+以上两项由 AI 在实现项目负责人指定的绑定审查与测试时复现、修复并本地验证，待独立复核。

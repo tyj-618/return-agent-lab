@@ -28,7 +28,7 @@ class RecordingModel(DemoModel):
         return super().chat(messages, tools, timeout)
 
 
-class PersistenceTests(unittest.IsolatedAsyncioTestCase):
+class SessionFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -54,9 +54,6 @@ class PersistenceTests(unittest.IsolatedAsyncioTestCase):
         return [self.sql(f"SELECT * FROM {name} ORDER BY rowid")
                 for name in ("order_lines", "return_requests", "confirmations")]
 
-    def tearDown(self):
-        self.assertEqual(self.business(), self.before)
-
     async def create(self, client):
         res = await client.post("/v1/sessions", json={})
         self.assertEqual(res.status_code, 201)
@@ -79,6 +76,11 @@ class PersistenceTests(unittest.IsolatedAsyncioTestCase):
     async def restart(self):
         await self.a.aclose()
         return self.app()
+
+
+class PersistenceTests(SessionFixture):
+    def tearDown(self):
+        self.assertEqual(self.business(), self.before)
 
     async def test_create_restart(self):
         self.assertEqual((await self.read(await self.restart()))["session_id"], self.sid)

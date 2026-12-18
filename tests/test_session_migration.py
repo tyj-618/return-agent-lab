@@ -38,14 +38,14 @@ class MigrationTests(unittest.TestCase):
 
     def test_empty(self):
         store.init_schema(self.db)
-        self.assertEqual(self.version(), 3)
+        self.assertEqual(self.version(), 4)
         self.assertEqual(self.tables(), {"order_lines", "return_requests", "confirmations",
                                          "chat_sessions", "chat_turns", "operations", "previews"})
 
     def test_upgrade(self):
         self.legacy()
         store.init_schema(self.db)
-        self.assertEqual(self.version(), 3)
+        self.assertEqual(self.version(), 4)
         self.assertIn("operations", self.tables())
         self.assertIn("previews", self.tables())
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
@@ -78,10 +78,10 @@ class MigrationTests(unittest.TestCase):
         self.assertIsNotNone(store.get_confirmation(self.db, "c"))
 
     def test_future_version(self):
-        self.db.execute("PRAGMA user_version=4")
+        self.db.execute("PRAGMA user_version=5")
         with self.assertRaises(store.StoreError):
             store.init_schema(self.db)
-        self.assertEqual(self.version(), 4)
+        self.assertEqual(self.version(), 5)
         self.assertFalse(self.tables())
 
     def test_connection_settings(self):
@@ -106,7 +106,7 @@ class MigrationTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             apps = [pool.submit(start) for _ in range(2)]
             self.assertIsNot(apps[0].result(), apps[1].result())
-        self.assertEqual(self.version(), 3)
+        self.assertEqual(self.version(), 4)
         self.assertTrue({"chat_sessions", "chat_turns", "operations", "previews"} <= self.tables())
         self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
@@ -199,3 +199,64 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM return_requests WHERE order_line_id=101")
                          .fetchone()[0], 1)
         self.assertEqual(store.get_order_line(self.db, 101, "U001")["reserved_qty"], 1)
+
+    def make_v3(self):
+        self.make_v2()
+        self.db.executescript(store.PREVIEW_SCHEMA.read_text())
+        self.db.execute("PRAGMA user_version=3")
+        from return_agent.tools import preview_return_request
+        plan = preview_return_request(self.db, "U001", 101, 1)["data"]["plan"]
+        with self.db:
+            self.db.execute("UPDATE chat_sessions SET state='awaiting_confirmation'")
+            self.db.execute("""INSERT INTO previews VALUES
+                ('p','s','U001',101,1,'保留',?,'policy-v1','active',NULL,
+                 '2026-12-01T00:00:00+00:00','2099-01-01T00:00:00+00:00','t')""",
+                            (plan["plan_hash"],))
+
+    def test_concurrent_v3_start(self):
+        self.make_v3()
+        before = self.snapshot()
+        preview = self.db.execute("SELECT * FROM previews").fetchall()
+        self.start_two_apps()
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.db.execute("SELECT * FROM previews").fetchall(), preview)
+        repo = SQLiteSessions(self.path)
+        self.assertEqual(repo.get("s", "U001").preview["preview_id"], "p")
+        self.assertEqual(SessionService(sessions=repo).action(
+            "s", "U001", "go", "confirm", "p", 1, "trace")["request_id"], 9003)
+
+    def test_v4_ddl_failure(self):
+        self.make_v3()
+        self.db.execute("CREATE INDEX block_v4 ON order_lines(status)")
+        from unittest.mock import patch
+        original = store._apply_schema
+        def fail(db, path):
+            original(db, path)
+            db.execute("CREATE INDEX block_v4 ON order_lines(status)")
+        before = self.snapshot()
+        schema = self.db.execute("SELECT * FROM sqlite_master").fetchall()
+        with patch.object(store, "_apply_schema", fail), self.assertRaises(store.StoreError):
+            store.init_schema(self.db)
+        self.assertEqual(self.version(), 3)
+        self.assertEqual(self.db.execute("SELECT * FROM sqlite_master").fetchall(), schema)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+
+    def test_fk_violation_aborts_migration(self):
+        self.make_v3()
+        self.db.execute("PRAGMA foreign_keys=OFF")
+        with self.db:
+            self.db.execute("UPDATE chat_turns SET session_id='missing'")
+        with self.assertRaises(store.StoreError):
+            store.init_schema(self.db)
+        self.assertEqual(self.version(), 3)
+        self.assertEqual(self.db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+
+    def test_unbound_v3_consumption_cannot_be_imported(self):
+        self.make_v3()
+        with self.db:
+            self.db.execute("UPDATE previews SET status='consumed'")
+        with self.assertRaises(store.StoreError):
+            store.init_schema(self.db)
+        self.assertEqual(self.version(), 3)
+        self.assertEqual(self.db.execute("PRAGMA foreign_keys").fetchone()[0], 1)

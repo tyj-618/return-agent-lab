@@ -1,6 +1,6 @@
-# R04-A · SQLite 会话持久化与执行权
+# R04-B · SQLite 会话持久化与执行权
 
-基准为 R03 合并提交 `75b293d0e8d4fc79f6667e18a5d67791705ff1ef`。保持[四个 HTTP 接口](api.md)、模拟身份和离线脚本模型。默认 `create_app()` 在工厂调用时初始化 `return_agent/data/sessions.db`，模块导入不会连接数据库。原 CLI 默认使用另一个文件 `return_agent/data/demo.db`。本次验证只用临时文件。
+基准为 R04-A 合并提交 `6437d052137c8f268e9b367d7b3319ada8f40c6a`。提供[六个 HTTP 接口](api.md)、模拟身份和离线脚本模型。默认 `create_app()` 在工厂调用时初始化 `return_agent/data/sessions.db`，模块导入不会连接数据库。原 CLI 默认使用另一个文件 `return_agent/data/demo.db`。本次验证只用临时文件。
 
 ## 存储结构
 
@@ -16,6 +16,7 @@ erDiagram
         INTEGER version
         TEXT state
         TEXT preview_json
+        INTEGER request_id FK
         TEXT last_reply
         TEXT created_at
         TEXT updated_at
@@ -51,12 +52,12 @@ erDiagram
 
 ## 初始化、备份和回退
 
-1. 迁移已有文件前先停止写入，使用 SQLite 备份接口制作独立备份；再复制一份测试副本。只对副本演练迁移，核对三张业务表的行内容、外键与完整性，再安排实际切换。CLI 也调用共享的 init_schema，启动新版 CLI 前同样要备份其 v1 或 v2 文件。
-2. `store.init_schema` 先启用外键，在 BEGIN IMMEDIATE 内读取 user_version。空库依次运行 schema.sql、schema_v2.sql、schema_v3.sql。v1 执行两份增量脚本，v2 只执行 schema_v3.sql。默认 API 只给全新库加合成种子。成功时设置版本 3，同事务提交。用 sqlite3.complete_statement 分割完整语句，逐条 execute，避免 executescript 隐式提交。
-3. v3 重启只核对表是否齐全，不重建、不重新播种。非空无版本库、缺少业务表或未知更高版本拒绝启动。运行时检查不等于完整结构审计。迁移失败回滚本次 DDL 和版本号。
+1. 迁移已有文件前先停止写入，使用 SQLite 备份接口制作独立备份；再复制一份测试副本。只对副本演练迁移，核对三张业务表的行内容、外键与完整性，再安排实际切换。CLI 也调用共享的 init_schema，启动新版 CLI 前同样要备份其 v1、v2 或 v3 文件。
+2. `store.init_schema` 在迁移连接临时关闭外键后进入 BEGIN IMMEDIATE，再读取 user_version。空库按顺序执行 schema.sql 至 schema_v4.sql。v1、v2、v3 仅运行高于自身版本的脚本。v4 原子替换会话和操作表，恢复索引及触发器，仅全新 API 库初始化种子。提交前执行 foreign_key_check 并设置版本 4，最终恢复外键。用 sqlite3.complete_statement 分割完整语句，避免 executescript 隐式提交。
+3. v4 重启只核对表是否齐全，不重建、不重新播种。非空无版本库、缺少业务表或未知更高版本拒绝启动。运行时检查不等于完整结构审计。迁移失败回滚本次 DDL 和版本号。
 4. 回退时停止所有写入并封存现状，恢复迁移前备份到干净路径，使用匹配旧版本的程序打开，验证版本、行数据和完整性。新库中迁移后的会话不会出现在旧备份中。不要只改 user_version，也不要混用旧的 WAL 或 journal 文件。
 
-下面的命令只读取指定的源文件，目标目录必须新建。执行前设置 SOURCE 为演练用的 v1 或 v2 文件路径，先停写。备份和演练文件应留在仓库外。
+下面的命令只读取指定的源文件，目标目录必须新建。执行前设置 SOURCE 为演练用的 v1、v2 或 v3 文件路径，先停写。备份和演练文件应留在仓库外。
 
 ```bash
 python - "$SOURCE" <<'PY'
@@ -66,10 +67,10 @@ from pathlib import Path
 from return_agent import store
 
 src = Path(sys.argv[1]).resolve(strict=True)
-out = Path(tempfile.mkdtemp(prefix="r04a-check-"))
+out = Path(tempfile.mkdtemp(prefix="r04b-check-"))
 with closing(sqlite3.connect(src.as_uri() + "?mode=ro", uri=True)) as original:
     version = original.execute("PRAGMA user_version").fetchone()[0]
-    assert version in (1, 2)
+    assert version in (1, 2, 3)
     for name in ("backup.db", "trial.db"):
         with closing(sqlite3.connect(out / name)) as copy:
             original.backup(copy)
@@ -78,11 +79,13 @@ with closing(store.connect(out / "trial.db")) as db:
         return [db.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall()
                 for t in tables]
     tables = ["order_lines", "return_requests", "confirmations"]
-    if version == 2:
+    if version >= 2:
         tables.extend(["chat_turns", "operations"])
+    if version == 3:
+        tables.append("previews")
     before = business()
     store.init_schema(db)
-    assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 4
     assert business() == before
     assert not db.execute("PRAGMA foreign_key_check").fetchall()
     assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -90,7 +93,11 @@ print(out)
 PY
 ```
 
-## 请求生命周期
+## 显式操作
+
+v4 允许 submitted、cancelled 两种新会话状态。request_id 仅在 submitted 存在。confirm、cancel 与 message 共用会话内的键、摘要冲突检查和租约检查。显式操作在单一写事务内直接保存 succeeded 或 rejected，后者含 HTTP 状态码，重放优先于版本比较。历史通过 user.name 标记动作。详见[确认与取消](confirmation-and-cancellation.md)。
+
+## 消息请求生命周期
 
 ```mermaid
 sequenceDiagram
@@ -127,7 +134,7 @@ sequenceDiagram
 
 将本轮序列化后进入短事务。先核验版本和执行权，再用同一写连接比对订单快照并更新预览生命周期，构造最终回执。方案不符返回 409 PLAN_CHANGED。按会话、所属用户、原版本条件更新会话并插入轮次。最后按 session_id、op_key、attempt_id、processing 和 lease_until 大于当前时间条件更新回执。任一条件不符返回 409 LEASE_LOST，事务内前面的写入也回滚。阶段 C 只在全部检查通过时对外可见。模型失败、超时、存储异常或构建响应失败时，单独短事务只释放本 attempt 仍持有的 processing 行。清理也遇到存储故障时，租约过期后可接管。
 
-## 操作状态机
+## 消息操作状态机
 
 ```mermaid
 stateDiagram-v2
@@ -152,4 +159,4 @@ stateDiagram-v2
 
 R03 验证时先后启动两个 Uvicorn 进程共用一个临时文件。首次创建会话并预览，重启后 GET 与原键重放均恢复预览，版本为 1，轮次为 1，操作为 succeeded，完整性检查通过。HTTP 验证使用固定脚本模型。
 
-当前只用于模拟身份和合成数据。对话、工具结果及回执以明文存放，暂无淘汰、上下文裁剪或多主机协调。仅恢复完整已提交轮次。没有正式预览消费、确认或取消接口。
+当前只用于模拟身份和合成数据。对话、工具结果及回执以明文存放，暂无淘汰、上下文裁剪或多主机协调。仅恢复完整已提交轮次。内存仓储不支持正式消费或取消。

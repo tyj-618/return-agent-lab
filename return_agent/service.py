@@ -40,6 +40,10 @@ class SessionService:
         preview = session.preview
         if preview and preview["expires_at"] <= self.clock():
             preview = None
+        if session.state in ("submitted", "cancelled"):
+            return dict(session_id=session.session_id, version=session.version,
+                        state=session.state, reply=session.reply, preview=None,
+                        request_id=session.request_id)
         return dict(session_id=session.session_id, version=session.version,
                     state="awaiting_confirmation" if preview else "idle",
                     reply=session.reply, preview=deepcopy(preview))
@@ -47,18 +51,26 @@ class SessionService:
     def read(self, sid, owner):
         return self._view(self.sessions.get(sid, owner))
 
+    def action(self, sid, owner, key, action, preview_id, version, trace_id):
+        op = Attempt.action(sid, owner, key, action, preview_id, version, trace_id)
+        result = self.sessions.action(op, action, preview_id)
+        if "http_status" in result:
+            raise ServiceError(result["http_status"], result["code"], result["message"],
+                               trace_id=result["trace_id"])
+        return result
+
     def message(self, sid, owner, key, text, version, trace_id):
         op = Attempt.message(sid, owner, key, text, version, trace_id)
         acquired = self.sessions.acquire(op)
         if isinstance(acquired, dict):
             return acquired
         try:
-            candidate = replace(acquired, version=version + 1)
+            candidate = replace(acquired, version=version + 1, state="idle", request_id=None)
             reason = None
             snapshot = None
             keep_preview = text == "确认提交"
             if keep_preview:
-                candidate.reply = "请使用独立的确认操作。本版本仅支持预览，未提交申请。"
+                candidate.reply = "请使用独立的确认操作。本条消息未提交申请。"
                 turn = [{"role": "user", "content": text},
                         {"role": "assistant", "content": candidate.reply}]
             else:

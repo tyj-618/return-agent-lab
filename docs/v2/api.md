@@ -1,4 +1,4 @@
-# R03 · 本地退货预览 API
+# R04-A · 本地退货预览 API
 
 本版本演示建会话、对话和生成预览。默认身份为模拟用户 U001，默认模型是离线脚本 DemoModel。脚本只识别下方示例句，其余普通输入返回使用提示。脚本读取查询结果，再请求现有预览工具校验。本地 HTTP 验证只检验服务链路。它没有真实模型回退路径，不能用来衡量自然语言理解能力。
 
@@ -15,6 +15,10 @@ python -m uvicorn return_agent.api:create_app --factory --host 127.0.0.1 --port 
 ```
 
 已有 uv 虚拟环境时可用 `uv pip install --python .venv/bin/python -r requirements-api.txt`。无需 .env 和 API Key。用浏览器打开 [Swagger UI](http://127.0.0.1:8000/docs)，选择接口后点击 Try it out。机器可读契约见 [OpenAPI JSON](http://127.0.0.1:8000/openapi.json)。服务只适合单进程本机演示，切勿暴露到公网。
+
+## v3 预览兼容性
+
+SQLite 以 previews 为当前预览来源，原始方案哈希仅保存在内部。生成时间取工具成功时刻，30 分钟后到期。GET 可惰性标记到期，不改变版本。旧 v2 展示预览在迁移时失效，原回执保留，需用新键重新生成。发布前和写事务中都会核验订单快照。若失败，GET 仍可读取此前有效的预览。详见[预览生命周期](preview-lifecycle.md)。
 
 ## 请求路径与模块
 
@@ -34,7 +38,7 @@ flowchart TD
 
 - `return_agent/api.py` 定义工厂、同步路由、请求与响应模型、错误格式。FastAPI 在线程池运行同步路由。健康检查仅报告服务存活。
 - `return_agent/service.py` 编排消息执行。`return_agent/session_store.py` 提供 SQLiteSessions 和可注入的 MemorySessions。默认 API 在独立的 `return_agent/data/sessions.db` 持久化会话和回执，仅新建空库时初始化业务种子。普通消息使用独立的 query_only 业务连接。详见[迁移与重启恢复](session-persistence.md)。
-- `return_agent/api_runtime.py` 每轮新建 PreviewAgent，恢复该会话的历史，成功后才保存新轮次。ApiTrace 仅向调试日志输出事件类型、步骤和追踪编号。服务端从成功的工具方案读取订单行、数量和规则版本，按用户回查商品名，生成预览编号和有效期。回复文本没有生成预览的权限。
+- `return_agent/api_runtime.py` 每轮新建 PreviewAgent，恢复该会话的历史，成功后才保存新轮次。ApiTrace 仅向调试日志输出事件类型、步骤和追踪编号。服务端从成功的工具方案读取订单行、数量和规则版本，保存工具首次返回的商品名并按用户回查核对，生成预览编号和有效期。回复文本没有生成预览的权限。
 - `return_agent/agent.py` 通过 tool_schemas 和 allowed_tools 分别约束模型可见工具和实际执行。HTTP 仅允许 query_orders、get_return_policy、preview_return_request。CLI 和旧评测仍使用四工具。直接复用 ChatSession.handle 会在“确认提交”时创建确认记录并再次运行模型，因此 HTTP 入口单独处理这句话。
 
 工厂支持 `create_app(model=..., identity=..., clock=..., sessions=..., connect=..., db_path=...)`。model 实现同步 chat(messages, tools, timeout)，不在共享客户端保存会话上下文。identity 是无参 FastAPI 依赖，测试可覆盖 current_user。clock 返回带时区的 UTC datetime，预览按该时钟计时，Agent 超时预算沿用单调时钟。sessions 实现 SessionRepository。connect 每次返回单独的已初始化 SQLite 连接，需兼容 store.connect 的行格式。
@@ -110,7 +114,7 @@ curl -sS "$url"
 | 409 | VERSION_CONFLICT | 重新读取会话，再决定是否发送 |
 | 409 | SESSION_BUSY | 有效租约内已有请求执行，稍后重试 |
 | 409 | LEASE_LOST | 本次执行权已失效，先查询最新会话 |
-| 409 | PLAN_CHANGED | 回查时订单行不可见或方案哈希已变化，重新预览 |
+| 409 | PLAN_CHANGED | 发布前或事务内订单行不可见、快照不一致，请重新预览 |
 | 422 | INVALID_REQUEST | 检查请求体和幂等键 |
 | 503 | AGENT_UNAVAILABLE / STORE_UNAVAILABLE | 模型失败、循环未正常结束或存储不可用，稍后重试 |
 | 504 | MODEL_TIMEOUT | Agent 超时或客户端抛出 TimeoutError，稍后重试 |
@@ -119,4 +123,4 @@ curl -sS "$url"
 
 ## 限制与后续衔接
 
-默认 SQLite 模式支持重启后恢复已提交轮次和原回执。内存替代实现不提供跨进程恢复。身份仍为模拟依赖，历史和回执没有自动清理策略。当前预览只供展示，不能兑换提交回执。没有独立确认和取消接口。
+默认 SQLite 模式支持重启后恢复已提交轮次和原回执。内存替代实现不提供跨进程恢复。身份仍为模拟依赖，历史和回执没有自动清理策略。业务预览持久化到 previews，目前只允许读取和替换。没有独立确认和取消接口。

@@ -4,13 +4,12 @@ import sqlite3
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
-from datetime import timedelta
-from uuid import uuid4
+from datetime import timezone
 
 from . import store, tools
 from .api_runtime import DemoModel, PreviewAgent
 from .session_store import (
-    Attempt, Conversation, MemorySessions, ServiceError, SessionRepository, utc_now,
+    Attempt, Conversation, MemorySessions, PreviewSnapshot, ServiceError, SessionRepository, utc_now,
 )
 
 
@@ -56,18 +55,20 @@ class SessionService:
         try:
             candidate = replace(acquired, version=version + 1)
             reason = None
-            if text == "确认提交":
+            snapshot = None
+            keep_preview = text == "确认提交"
+            if keep_preview:
                 candidate.reply = "请使用独立的确认操作。本版本仅支持预览，未提交申请。"
                 turn = [{"role": "user", "content": text},
                         {"role": "assistant", "content": candidate.reply}]
             else:
                 history = self.sessions.load_history(op)
-                candidate.reply, turn, candidate.preview, reason = self._run(
+                candidate.reply, turn, snapshot, reason = self._run(
                     owner, history, text, trace_id
                 )
+                candidate.preview = snapshot.public() if snapshot else None
             response = dict(self._view(candidate), trace_id=trace_id, reason_code=reason)
-            self.sessions.commit(op, turn, response)
-            return response
+            return self.sessions.commit(op, turn, response, snapshot=snapshot, keep_preview=keep_preview)
         except Exception:
             try:
                 self.sessions.fail(op)
@@ -102,12 +103,12 @@ class SessionService:
                     plan = agent.pending_plan
                     line = store.get_order_line(conn, plan["order_line_id"], owner)
                     # Reject changes during inference. Submission must still revalidate in its transaction.
-                    if line is None or tools.compute_plan_hash(line, plan["quantity"]) != plan["plan_hash"]:
+                    if (line is None
+                            or tools.compute_plan_hash(line, plan["quantity"]) != plan["plan_hash"]
+                            or line["product_name"] != agent.preview_product_name):
                         raise ServiceError(409, "PLAN_CHANGED", "订单已变化，请重新预览")
-                    preview = dict(preview_id=uuid4().hex, product_name=line["product_name"],
-                                   order_line_id=plan["order_line_id"], quantity=plan["quantity"],
-                                   policy_version=plan["policy_version"],
-                                   expires_at=agent.preview_at + timedelta(minutes=30))
+                    preview = PreviewSnapshot(**plan, product_name=agent.preview_product_name,
+                                              created_at=agent.preview_at.astimezone(timezone.utc))
                 return result["text"], agent.messages[start:], preview, agent.reason_code
         except (store.StoreError, sqlite3.Error) as exc:
             raise ServiceError(503, "STORE_UNAVAILABLE", "订单存储暂不可用") from exc

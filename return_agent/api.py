@@ -76,7 +76,7 @@ def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=Non
         sessions = SQLiteSessions(db_path, clock=clock, seed_new=True)
     if connect is None:
         connect = sessions.connect if isinstance(sessions, SQLiteSessions) else demo_connection
-    app = FastAPI(title="Return Agent · Local Preview", version="R03")
+    app = FastAPI(title="Return Agent · Local Preview", version="R04-A")
     service = SessionService(model=model, sessions=sessions, clock=clock, connect=connect)
 
     @app.exception_handler(RequestValidationError)

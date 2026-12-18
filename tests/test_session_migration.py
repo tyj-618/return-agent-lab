@@ -1,3 +1,4 @@
+import json
 import tempfile
 import threading
 import unittest
@@ -7,6 +8,8 @@ from pathlib import Path
 
 from return_agent import store
 from return_agent.api import create_app
+from return_agent.service import SessionService
+from return_agent.session_store import Attempt, SQLiteSessions
 
 
 class MigrationTests(unittest.TestCase):
@@ -35,15 +38,16 @@ class MigrationTests(unittest.TestCase):
 
     def test_empty(self):
         store.init_schema(self.db)
-        self.assertEqual(self.version(), 2)
+        self.assertEqual(self.version(), 3)
         self.assertEqual(self.tables(), {"order_lines", "return_requests", "confirmations",
-                                         "chat_sessions", "chat_turns", "operations"})
+                                         "chat_sessions", "chat_turns", "operations", "previews"})
 
     def test_upgrade(self):
         self.legacy()
         store.init_schema(self.db)
-        self.assertEqual(self.version(), 2)
+        self.assertEqual(self.version(), 3)
         self.assertIn("operations", self.tables())
+        self.assertIn("previews", self.tables())
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_business_rows_preserved(self):
@@ -74,10 +78,10 @@ class MigrationTests(unittest.TestCase):
         self.assertIsNotNone(store.get_confirmation(self.db, "c"))
 
     def test_future_version(self):
-        self.db.execute("PRAGMA user_version=3")
+        self.db.execute("PRAGMA user_version=4")
         with self.assertRaises(store.StoreError):
             store.init_schema(self.db)
-        self.assertEqual(self.version(), 3)
+        self.assertEqual(self.version(), 4)
         self.assertFalse(self.tables())
 
     def test_connection_settings(self):
@@ -102,8 +106,8 @@ class MigrationTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             apps = [pool.submit(start) for _ in range(2)]
             self.assertIsNot(apps[0].result(), apps[1].result())
-        self.assertEqual(self.version(), 2)
-        self.assertTrue({"chat_sessions", "chat_turns", "operations"} <= self.tables())
+        self.assertEqual(self.version(), 3)
+        self.assertTrue({"chat_sessions", "chat_turns", "operations", "previews"} <= self.tables())
         self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
@@ -117,3 +121,81 @@ class MigrationTests(unittest.TestCase):
         self.start_two_apps()
         self.assertEqual(store.get_order_line(self.db, 101, "U001")["product_name"], "保留")
         self.assertIsNotNone(store.get_confirmation(self.db, "c"))
+
+    def make_v2(self):
+        self.legacy()
+        self.db.executescript(store.SESSION_SCHEMA.read_text())
+        self.db.execute("PRAGMA user_version=2")
+        preview = dict(preview_id="legacy", order_line_id=101, quantity=1, product_name="保留",
+                       policy_version="policy-v1", expires_at="2099-01-01T00:00:00Z")
+        receipt = dict(session_id="s", version=1, state="awaiting_confirmation", preview=preview,
+                       reply="旧预览", trace_id="old", reason_code=None)
+        digest = Attempt.message("s", "U001", "k", "预览", 0, "old").digest
+        with self.db:
+            self.db.execute("""INSERT INTO chat_sessions VALUES
+                ('s','U001',1,'awaiting_confirmation',?,'旧预览','t','t')""", (json.dumps(preview),))
+            self.db.execute("""INSERT INTO chat_turns VALUES ('s',1,?,NULL,'t')""",
+                            (json.dumps([dict(role="user", content="预览"),
+                                         dict(role="assistant", content="旧预览")]),))
+            self.db.execute("""INSERT INTO operations VALUES
+                ('s','k','message',?,'succeeded',?,'old','attempt',NULL,'t','t')""",
+                            (digest, json.dumps(receipt)))
+
+    def snapshot(self):
+        return [self.db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+                for table in ("order_lines", "return_requests", "confirmations", "chat_turns", "operations")]
+
+    def test_v2_receipt_is_history_only(self):
+        self.make_v2()
+        before = self.snapshot()
+        repo = SQLiteSessions(self.path)
+        service = SessionService(sessions=repo)
+        view = service.read("s", "U001")
+        self.assertEqual((view["state"], view["version"], view["preview"]), ("idle", 1, None))
+        self.assertIn("重新", view["reply"])
+        replay = service.message("s", "U001", "k", "预览", 0, "retry")
+        self.assertEqual(replay["preview"]["preview_id"], "legacy")
+        self.assertEqual(replay["trace_id"], "old")
+        self.assertEqual(service.read("s", "U001"), view)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM previews").fetchone()[0], 0)
+
+    def test_concurrent_v2_start(self):
+        self.make_v2()
+        before = self.snapshot()
+        self.start_two_apps()
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(tuple(self.db.execute("SELECT state,preview_json FROM chat_sessions").fetchone()),
+                         ("idle", None))
+
+    def test_v2_failure_restores_old_preview_and_ddl(self):
+        self.make_v2()
+        before = self.snapshot()
+        old = self.db.execute("SELECT * FROM chat_sessions").fetchall()
+        self.db.execute("""CREATE TRIGGER break_migration BEFORE UPDATE ON chat_sessions
+                           BEGIN SELECT RAISE(ABORT, 'migration failure'); END""")
+        with self.assertRaises(store.StoreError):
+            store.init_schema(self.db)
+        self.assertEqual(self.version(), 2)
+        self.assertNotIn("previews", self.tables())
+        self.assertEqual(self.db.execute("SELECT * FROM chat_sessions").fetchall(), old)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_cli_flow_on_upgraded_file(self):
+        from return_agent.agent import Agent
+        from return_agent.session import ChatSession
+        from return_agent.trace import Tracer
+        from tests.test_confirm_flow import ScriptedLLM, preview_then_text, text_response, tool_response
+
+        self.legacy()
+        store.init_schema(self.db)
+        model = ScriptedLLM(preview_then_text("p", "方案") + [
+            tool_response("submit_return_request", {}, "s"), text_response("已提交")])
+        with closing(Tracer(str(self.path.with_suffix(".jsonl")))) as trace:
+            session = ChatSession(Agent(model, self.db, "U001", trace))
+            session.handle("退一件")
+            self.assertEqual(session.handle("确认提交")["kind"], "confirm_created")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM previews").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM return_requests WHERE order_line_id=101")
+                         .fetchone()[0], 1)
+        self.assertEqual(store.get_order_line(self.db, 101, "U001")["reserved_qty"], 1)

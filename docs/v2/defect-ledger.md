@@ -24,3 +24,33 @@ R02 的四项记录均以已合并提交 `d22fecfa4595889cda30e8d068cca7169a12a5
 **回归**　运行 `python -m unittest tests.test_persistence -k test_preview -v`。test_preview_reserved_changed、test_preview_returnable_changed、test_preview_status_changed 验证独立写入前后的业务快照、无新增确认和申请、保留原会话版本及预览、轮次与旧成功回执不变、新请求没有成功回执。test_preview_restart 覆盖订单未变化时的正常生成与恢复。修复后四项均通过。
 
 **剩余窗口**　回查之后到会话提交、响应送达及用户确认之间，订单仍可能变化。该检查仅缩小失效窗口。R04 正式提交仍需在同一业务写事务中重新校验方案哈希、规则版本、订单资格和剩余数量。
+
+## V2-D008 · 发布前回查与会话提交之间订单变更
+
+在 R03 基准上运行 test_order_change_between_recheck_and_commit。独立连接在 SessionService._run 回查完成后、SQLiteSessions.commit 开始前将订单行 101 的 reserved_qty 改为 purchased_qty。实际返回 HTTP 200，预期 409 PLAN_CHANGED。V2-D007 的回查无法覆盖这段时间。
+
+R04-A 在最终 BEGIN IMMEDIATE 内用当前连接核对原始哈希和商品名，保留事务外检查。回归验证返回 409，旧订单行 102 的预览、历史和版本保留，失败操作无成功回执。事务提交后订单仍会变化，正式确认仍需再次校验。
+
+## V2-D009 · 同一轮重复预览覆盖首次方案
+
+R04-A 开发时，脚本模型在同一轮两次请求订单行 101、数量 1。test_repeated_tool_does_not_renew_same_plan 观察到第二次工具调用使到期时间延长 5 秒。test_repeated_tool_cannot_replace_original_hash 在两次调用间将预占改为 1，剩余数量仍允许申请，第二次调用覆盖原哈希，实际返回 200。
+
+PreviewAgent 现在按本轮订单行和数量保存首次成功结果及时间。重复调用不刷新，订单快照变化返回 409。两项回归通过。
+
+## V2-D010 · SQLite 替换写入绕过终态保护
+
+R04-A 开发时，test_terminal_preview_cannot_be_replaced_in_place 对已 superseded 的编号执行 INSERT OR REPLACE，预期的 IntegrityError 未发生。原保护只覆盖 UPDATE，替换写入可重新插入 active 行。
+
+schema_v3.sql 增加 BEFORE INSERT 触发器，禁止复用既有编号和覆盖现有 active 行。回归验证替换被拒绝，原记录保留 superseded。该测试模拟直接 SQL 写入，HTTP 没有开放此类操作。
+
+## V2-D011 · 商品名称原始快照缺失
+
+**发现方式**　独立源码审查以及外部数据库状态变化模拟实验。R04-A 已修复并通过本地回归。
+
+**复现及证据**　U001 预览订单行 101 的 1 件蓝色 T 恤。在工具成功、模型最终回复前通过独立 SQLite 连接把商品名改为“红色外套”。修复前 test_product_rename_before_reply 实际返回 HTTP 200，reply 为“已生成蓝色 T 恤预览”，preview.product_name 为“红色外套”，version=1、操作 succeeded。同轮重复预览时也错误返回 200。
+
+**原因与修复**　原 plan_hash 不包含商品名，服务在模型回复后才取名，两次回查可能读到相同的新名称。现在 preview_return_request 从生成方案的同一订单行读取 data.product_name，保持 plan 四字段及哈希算法不变。PreviewAgent 按本轮订单行和数量保存首次成功方案、时间、商品名。重复调用不能覆盖首次名称。SessionService 用首次名称构建快照，回查不一致返回 409 PLAN_CHANGED。
+
+**与既有校验的关系**　V2-D007 在模型回复后比较订单哈希，V2-D008 将复核延伸到最终写事务。V2-D011 修正两次比较使用的商品名来源。在事务提交后仍可能改名，R04-B 正式提交时须在业务写事务中重新校验商品名称及方案。
+
+**验证**　运行 `python -m unittest tests.test_persistence -k product_rename -v`。test_product_rename_before_reply 和 test_product_rename_between_repeated_previews 在进入提交前拒绝改名。test_product_rename_between_recheck_and_commit 验证事务内拒绝。三项均核对会话版本、历史、预览和成功回执不变，失败操作无成功响应。正常名称、原 plan 契约、CLI 闭环分别由 test_persist_original_tool_snapshot、test_allowed_returns_plan、test_cli_flow_on_upgraded_file 覆盖。

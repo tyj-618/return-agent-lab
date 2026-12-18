@@ -11,7 +11,7 @@ from threading import Lock
 from typing import Protocol
 from uuid import uuid4
 
-from . import store
+from . import store, tools
 
 LEASE = timedelta(seconds=90)
 
@@ -36,6 +36,27 @@ class ServiceError(Exception):
         super().__init__(message)
         self.status = status
         self.code = code
+
+
+@dataclass(frozen=True)
+class PreviewSnapshot:
+    """Private tool snapshot. Only public() may be used for HTTP and receipts."""
+    order_line_id: int
+    quantity: int
+    plan_hash: str
+    policy_version: str
+    product_name: str
+    created_at: datetime
+    preview_id: str = field(default_factory=lambda: uuid4().hex)
+
+    @property
+    def expires_at(self):
+        return self.created_at + timedelta(minutes=30)
+
+    def public(self):
+        return dict(preview_id=self.preview_id, product_name=self.product_name,
+                    order_line_id=self.order_line_id, quantity=self.quantity,
+                    policy_version=self.policy_version, expires_at=self.expires_at)
 
 
 @dataclass
@@ -71,7 +92,8 @@ class SessionRepository(Protocol):
     def get(self, sid: str, owner: str) -> Conversation: ...
     def acquire(self, op: Attempt) -> Conversation | dict: ...
     def load_history(self, op: Attempt) -> list: ...
-    def commit(self, op: Attempt, turn: list, response: dict) -> None: ...
+    def commit(self, op: Attempt, turn: list, response: dict, *,
+               snapshot: PreviewSnapshot | None, keep_preview: bool) -> dict: ...
     def fail(self, op: Attempt) -> None: ...
 
 
@@ -133,7 +155,7 @@ class MemorySessions:
         with self.access(op.sid, op.owner) as s:
             return deepcopy(s.history)
 
-    def commit(self, op, turn, response):
+    def commit(self, op, turn, response, *, snapshot=None, keep_preview=False):
         with self.access(op.sid, op.owner) as s:
             if self.active.get(op.sid) != op.attempt_id or s.version != op.version:
                 raise _lost()
@@ -142,6 +164,7 @@ class MemorySessions:
             s.preview = deepcopy(response["preview"])
             s.receipts[op.key] = deepcopy(response)
             del self.active[op.sid]
+            return response
 
     def fail(self, op):
         with self.access(op.sid, op.owner):
@@ -184,16 +207,41 @@ class SQLiteSessions:
 
     @staticmethod
     def _get(db, sid, owner):
-        row = db.execute("SELECT * FROM chat_sessions WHERE session_id=? AND owner_id=?",
-                         (sid, owner)).fetchone()
+        # A single SELECT keeps the version and active preview in one read snapshot.
+        row = db.execute("""
+            SELECT s.version, s.last_reply, p.preview_id, p.order_line_id, p.quantity,
+                   p.product_name, p.policy_version, p.expires_at
+            FROM chat_sessions s LEFT JOIN previews p
+              ON p.session_id=s.session_id AND p.owner_id=s.owner_id AND p.status='active'
+            WHERE s.session_id=? AND s.owner_id=?
+        """, (sid, owner)).fetchone()
         if row is None:
             raise ServiceError(404, "SESSION_NOT_FOUND", "会话不存在")
-        preview = _decode_preview(json.loads(row["preview_json"])) if row["preview_json"] else None
+        preview = None
+        if row["preview_id"] is not None:
+            preview = _decode_preview({k: row[k] for k in (
+                "preview_id", "order_line_id", "quantity", "product_name", "policy_version", "expires_at"
+            )})
         return Conversation(owner, sid, row["version"], row["last_reply"], preview)
+
+    @staticmethod
+    def _expire(db, sid, now):
+        return db.execute("""UPDATE previews SET status='expired', updated_at=?
+                             WHERE session_id=? AND status='active' AND expires_at<=?""",
+                          (now, sid, now)).rowcount
 
     def get(self, sid, owner):
         with self._db() as db:
-            return self._get(db, sid, owner)
+            session = self._get(db, sid, owner)
+        if session.preview and session.preview["expires_at"] <= self._now():
+            # Re-evaluate under the lock in case another turn replaced it after the read.
+            with self._db(write=True) as db:
+                now = self._now().isoformat()
+                if self._expire(db, sid, now):
+                    db.execute("""UPDATE chat_sessions SET state='idle', updated_at=?
+                                  WHERE session_id=? AND owner_id=?""", (now, sid, owner))
+                session = self._get(db, sid, owner)
+        return session
 
     def acquire(self, op):
         with self._db(write=True) as db:
@@ -236,22 +284,58 @@ class SQLiteSessions:
                               (op.sid, op.version)).fetchall()
         return [m for row in rows for m in json.loads(row[0])]
 
-    def commit(self, op, turn, response):
+    def _update_preview(self, db, op, snapshot, keep_preview, instant):
+        now = instant.isoformat()
+        if snapshot:
+            line = store.get_order_line(db, snapshot.order_line_id, op.owner)
+            if (line is None or tools.compute_plan_hash(line, snapshot.quantity) != snapshot.plan_hash
+                    or line["product_name"] != snapshot.product_name):
+                raise ServiceError(409, "PLAN_CHANGED", "订单已变化，请重新预览")
+
+        self._expire(db, op.sid, now)
+        if keep_preview:
+            return self._get(db, op.sid, op.owner).preview
+        db.execute("""UPDATE previews SET status='superseded', updated_at=?
+                      WHERE session_id=? AND status='active'""", (now, op.sid))
+        if not snapshot or snapshot.expires_at <= instant:
+            return None
+        db.execute("""
+            INSERT INTO previews(preview_id,session_id,owner_id,order_line_id,quantity,product_name,
+                                 plan_hash,policy_version,status,created_at,expires_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,'active',?,?,?)
+        """, (snapshot.preview_id, op.sid, op.owner, snapshot.order_line_id, snapshot.quantity,
+              snapshot.product_name, snapshot.plan_hash, snapshot.policy_version,
+              snapshot.created_at.isoformat(), snapshot.expires_at.isoformat(), now))
+        return snapshot.public()
+
+    def commit(self, op, turn, response, *, snapshot=None, keep_preview=False):
         messages = _encode(turn)
-        preview = _encode(response["preview"]) if response["preview"] else None
-        receipt = _encode(response)
         with self._db(write=True) as db:
-            now = self._now().isoformat()
+            instant = self._now()
+            now = instant.isoformat()
+            if not db.execute("""
+                SELECT 1 FROM operations o JOIN chat_sessions s ON s.session_id=o.session_id
+                WHERE o.session_id=? AND s.owner_id=? AND s.version=? AND o.op_key=?
+                  AND o.attempt_id=? AND o.status='processing' AND o.lease_until>?
+            """, (op.sid, op.owner, op.version, op.key, op.attempt_id, now)).fetchone():
+                raise _lost()
+
+            # Expiration can occur while waiting for the writer. Build the receipt
+            # from the authoritative row in this transaction, not the earlier view.
+            preview = self._update_preview(db, op, snapshot, keep_preview, instant)
+            response = dict(response, preview=preview,
+                            state="awaiting_confirmation" if preview else "idle")
+            receipt = _encode(response)
             changed = db.execute("""
-                UPDATE chat_sessions SET version=version+1,state=?,preview_json=?,last_reply=?,updated_at=?
+                UPDATE chat_sessions SET version=version+1,state=?,last_reply=?,updated_at=?
                 WHERE session_id=? AND owner_id=? AND version=?
-            """, (response["state"], preview, response["reply"], now, op.sid, op.owner, op.version))
+            """, (response["state"], response["reply"], now, op.sid, op.owner, op.version))
             if changed.rowcount != 1:
                 raise _lost()
             db.execute("""INSERT INTO chat_turns(session_id,turn_no,messages_json,created_at)
                           VALUES (?,?,?,?)""", (op.sid, op.version + 1, messages, now))
             # The unique partial index makes the processing row the sole owner.
-            # Failed fencing rolls back both preceding writes.
+            # Recheck the lease before publishing any of the preceding writes.
             done = db.execute("""
                 UPDATE operations SET status='succeeded', response_json=?, lease_until=NULL, updated_at=?
                 WHERE session_id=? AND op_key=? AND attempt_id=? AND status='processing'
@@ -259,6 +343,7 @@ class SQLiteSessions:
             """, (receipt, now, op.sid, op.key, op.attempt_id, self._now().isoformat()))
             if done.rowcount != 1:
                 raise _lost()
+        return response
 
     def fail(self, op):
         with self._db(write=True) as db:

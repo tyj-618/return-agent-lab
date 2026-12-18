@@ -100,3 +100,29 @@ R04-C 开发期间用人工变异验证实验框架。test_incomplete_response �
 ## V2-D019 · 无 Git 元数据的源码副本无法运行实验
 
 **复现与修复**　独立审查提出兼容性检查。AI 在无 .git 的临时副本中调用 provenance，修复前 test_without_git 报 `git rev-parse HEAD` 退出码 128。现在仅当项目根目录具有 .git 文件或目录时读取 Git 信息，避免使用外层仓库的 HEAD。无元数据时 commit 与 dirty 均记录为 JSON null，仍按文件内容生成 SHA-256。真实无 Git 副本的 297 项测试通过，记录了 27 个源码哈希。
+
+## V2-D020 · HTTP 模型客户端可修改待保存的对话
+
+**发现与复现**　R05 开发前运行 test_client_cannot_rewrite_current_turn。脚本模型在工具返回后修改收到的用户消息和嵌套函数参数，正常返回最终回答。读取 SQLite 已提交轮次，首个断言失败，`AssertionError: 'mutated' != 'original'`。
+
+**原因与修复**　模型直接接收 Agent.messages，服务随后从同一对象提取本轮。HTTP 现在每次发送独立深拷贝。回归检查用户原文和函数参数，test_multiple_tools_and_retry_rebuild 另验证重试隔离。CLI 保留原调用方式。
+
+## V2-D021 · 用户消息可携带错放的工具字段
+
+**发现与复现**　R05 开发中 test_reject_misplaced_tool_fields 向构建器传入含 tool_calls 的 user 消息，初版报 `ContextProtocolError not raised`。该测试针对内部消息结构，HTTP 请求体没有开放这些字段。
+
+**原因与修复**　初版只验证工具组内的对应关系。现对所有消息限定 tool_calls 只属于 assistant，tool_call_id 只属于 tool。回归覆盖两种错放字段。
+
+## V2-D022 · 统计回调异常覆盖预算错误
+
+**发现与复现**　R05 开发中 test_observer_failure_cannot_mask_budget 将输入预算设为两单位并注入抛出异常的回调。初版返回 `AGENT_UNAVAILABLE`，预期为 `CONTEXT_BUDGET_EXCEEDED`。
+
+**原因与修复**　记录超限统计时回调异常打断了原异常传播。现隔离回调异常，只记录 trace ID 和固定警告。回归核对错误码、零模型调用和无新增轮次。
+
+## V2-D023 · 上下文构建后未重新核算 Agent 剩余时间
+
+**发现与复现**　独立源码审查发现。使用 FakeClock 和正常构建窗口后推进时钟的 TimedBuilder，无需 sleep。总预算 1 秒、构建 2 秒时，修复前 test_over_deadline 实际输出为 `('final_answer', [(2.0, 1.0)]) != ('timeout', [])`。括号内依次为调用时刻和传给模型的 timeout。恰好用尽预算也发送了请求。总预算 10 秒、构建 3 秒时得到 `[10.0] != [7]`。构建 3 秒、模型 2 秒时记录了 `5000 != 2000` 毫秒。HTTP 集成测试得到 `200 != 504`。
+
+**根因与修复**　Agent._call_model 在准备输入之前确定了单次超时上限并启动模型计时。现在保留构建前检查，每次构建完成后再次读取剩余总时间。余额小于等于零时沿用 timeout 路径，否则取余额与单次上限的较小值，再启动独立模型计时。总时间起点保持不变。
+
+**回归**　运行 `python -m unittest tests.test_context_api.ContextDeadlineTests tests.test_context_api.ContextApiTests.test_context_timeout_preserves_session`。8 项测试覆盖超时、相等边界、剩余时间、单次上限、工具后调用、重试、模型耗时及 HTTP 504。修复前报告 8 个失败断言（含两个重试子用例，单次上限测试已通过），修复后 8 项全部通过。HTTP 测试核对版本、历史、有效预览、业务表、原回执、失败执行权清理及同键后续请求。

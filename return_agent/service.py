@@ -8,6 +8,7 @@ from datetime import timezone
 
 from . import store, tools
 from .api_runtime import DemoModel, PreviewAgent
+from .context import ContextBudgetExceeded, ContextProtocolError
 from .session_store import (
     Attempt, Conversation, MemorySessions, PreviewSnapshot, ServiceError, SessionRepository, utc_now,
 )
@@ -25,7 +26,10 @@ def demo_connection():
 
 
 class SessionService:
-    def __init__(self, model=None, sessions: SessionRepository | None = None, clock=utc_now, connect=demo_connection):
+    def __init__(self, model=None, sessions: SessionRepository | None = None, clock=utc_now,
+                 connect=demo_connection, *, context_builder=None, context_observer=None):
+        self.context_builder = context_builder
+        self.context_observer = context_observer
         self.model = DemoModel() if model is None else model
         self.sessions = MemorySessions() if sessions is None else sessions
         self.clock = clock
@@ -93,7 +97,9 @@ class SessionService:
         try:
             with closing(self.connect()) as conn:
                 conn.execute("PRAGMA query_only = ON")
-                agent = PreviewAgent(self.model, conn, owner, trace_id, self.clock)
+                agent = PreviewAgent(self.model, conn, owner, trace_id, self.clock,
+                                     context_builder=self.context_builder,
+                                     context_observer=self.context_observer)
                 # Agent appends messages. Publish this turn only after a final answer.
                 agent.messages.extend(history)
                 start = len(agent.messages)
@@ -101,6 +107,10 @@ class SessionService:
                     result = agent.run(text)
                 except (store.StoreError, sqlite3.Error):
                     raise
+                except ContextBudgetExceeded as exc:
+                    raise ServiceError(422, "CONTEXT_BUDGET_EXCEEDED", "本轮必要内容超出上下文预算") from exc
+                except ContextProtocolError as exc:
+                    raise ServiceError(500, "CONTEXT_PROTOCOL_ERROR", "对话消息结构不完整") from exc
                 except TimeoutError as exc:
                     raise ServiceError(504, "MODEL_TIMEOUT", "模型响应超时") from exc
                 except Exception as exc:

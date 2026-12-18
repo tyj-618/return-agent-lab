@@ -131,6 +131,7 @@ class Agent:
         self.confirmation_id = None
 
     def run(self, user_message):
+        self._turn_start = len(self.messages)
         self.messages.append({"role": "user", "content": user_message})
         self.tracer.user_message(self._step, user_message)
         self._started = self.clock()
@@ -206,20 +207,25 @@ class Agent:
     def _remaining(self):
         return self.timeout_seconds - (self.clock() - self._started)
 
+    def _model_input(self):
+        # The CLI and original evaluator retain their full conversation.
+        return self.messages, deepcopy(self.tool_schemas)
+
     def _call_model(self):
         """返回 (response, stop_reason, detail)；成功时 stop_reason 为 None。"""
         attempts = 0
         while True:
-            remaining = self._remaining()
-            if remaining <= 0:
+            if self._remaining() <= 0:
                 return None, "timeout", None
-            call_timeout = min(self.llm_call_timeout_seconds, remaining)
-            started = self.clock()
             try:
-                # Give each model call its own copy of the shared tool definitions.
-                response = self.llm.chat(
-                    self.messages, deepcopy(self.tool_schemas), timeout=call_timeout
-                )
+                messages, tools = self._model_input()
+                # Building the window spends Agent time, not model-call time.
+                remaining = self._remaining()
+                if remaining <= 0:
+                    return None, "timeout", None
+                call_timeout = min(self.llm_call_timeout_seconds, remaining)
+                started = self.clock()
+                response = self.llm.chat(messages, tools, timeout=call_timeout)
             except LLMError as e:
                 attempts += 1
                 if self._remaining() > 0 and attempts <= self.max_llm_retries:

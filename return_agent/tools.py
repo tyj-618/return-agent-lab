@@ -168,7 +168,7 @@ def submit_return_request(conn, current_user_id, confirmation_id):
             if confirmation["status"] == "invalid":
                 return _business("CONFIRMATION_INVALID")
 
-            if confirmation["status"] == "expired" or datetime.now(timezone.utc) > _as_utc(
+            if confirmation["status"] == "expired" or datetime.now(timezone.utc) >= _as_utc(
                 confirmation["expires_at"]
             ):
                 store.update_confirmation_status(conn, confirmation_id, "expired")
@@ -189,6 +189,8 @@ def submit_return_request(conn, current_user_id, confirmation_id):
 def submit_plan_in_transaction(conn, owner, plan, confirmation_id, now, *, create_confirmation=False):
     """Caller owns the transaction and verifies expiry. HTTP creates a fresh
     confirmation only after validation. CLI supplies its existing pending ID.
+    Callers must acquire BEGIN IMMEDIATE before reading mutable business state
+    and own commit/rollback. in_transaction alone cannot prove a write lock.
     """
     if not conn.in_transaction:
         raise store.StoreError("提交需要写事务")

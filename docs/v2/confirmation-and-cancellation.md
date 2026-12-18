@@ -91,3 +91,7 @@ CLI 经 tools.submit_return_request 打开事务，保留身份、pending 状态
 ## 验证
 
 运行 `python -m unittest tests.test_actions tests.test_session_migration` 以及 `python -m unittest discover -s tests -t .`。仅用临时文件和脚本模型。本地 Uvicorn 三个进程先后共用一个临时文件，预览后重启，确认返回 9003，重新预览再取消，第二次重启重放两次原请求，返回原编号和追踪号。GET 保持版本 4、cancelled。最终 1 条 used、申请由 2 增至 3、订单行 101 预占从 0 到 1，4 个轮次和 4 条成功回执。只验证本地 HTTP 和数据库一致性，不衡量模型效果或高负载性能。
+
+## R04-C 补充约定
+
+CLI 与 HTTP 从各自原定起点计时，统一在 now >= expires_at 时到期。调用 submit_plan_in_transaction 前必须先在同一连接取得 BEGIN IMMEDIATE 写事务，在锁内读取业务状态，并由调用方负责提交或回滚。conn.in_transaction 只能确认事务存在，不能证明已经获得写锁。当前 v4 触发器保护已绑定的整行申请，未来审批退款需要明确允许的字段和合法状态转换，继续保护确认与申请的对应关系。详见[可靠性实验](reliability-experiments.md)。

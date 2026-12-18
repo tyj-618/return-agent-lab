@@ -64,3 +64,39 @@ R04-B 本地临时库实验。v3 成功预览后直接执行 `UPDATE previews SE
 R04-B 实现期间，test_replace_cannot_steal_binding 使用固定时钟在两个会话生成同一订单的相同预览，确认第一条后直接对第二条执行 `UPDATE OR REPLACE`，使用第一条的确认编号并改为 consumed。修复前未抛 IntegrityError。唯一键冲突可导致原行被替换，V2-D010 的插入保护不覆盖该更新。v4 现在在 UPDATE 前检查确认编号是否已绑定，回归验证写入失败且原两行分别保持 consumed、active。该实验使用直接 SQL，HTTP 不接受 confirmation_id。
 
 以上两项由 AI 在实现项目负责人指定的绑定审查与测试时复现、修复并本地验证，待独立复核。
+
+## V2-D014 · CLI 在到期瞬间仍能提交
+
+项目负责人在独立审查中指出 CLI 与 HTTP 边界差异。R04-C 本地固定 UTC 时钟，令确认 expires_at 与当前时间相等。修复前 test_expiry_equality_is_expired 收到 ok=True，断言 True is not False。原 CLI 只检查当前时间大于到期时间。AI 将条件改成大于或等于，保留原 CLI 起算点和已使用确认的重放顺序。修复后返回 CONFIRMATION_EXPIRED，确认变为 expired，申请和预占增量均为零。
+
+## V2-D015 · 实验判分遗漏无响应和错误轮次编号
+
+R04-C 开发期间用人工变异验证实验框架。test_incomplete_response 将一条响应改为无响应，原统计仍计完成一轮。test_wrong_history 将第二轮编号改为 4，原判定仅比较条数，未报错。另两个反例 test_mutated_snapshot、test_missing_prepare_receipt 分别替换商品名、移除准备回执，原判定未发现。AI 修复完成轮次条件，逐项比较轮次编号、原始快照不可变字段和准备回执。四个反例均通过，重新执行 quick、full、fault 和 process。以上属于实验代码的缺陷，未观察到业务服务产生对应的错误记录。
+
+## V2-D016 · 消息恢复判分遗漏最终会话和历史关联
+
+**发现与复现**　第二轮独立审查指出 registered 恢复后把 idle 改成 submitted 或把第二轮编号改成 99，仍然被接受。AI 在临时库分别运行 registered、model、late，复制结果后单独改变字段。late 的内容反例同步改变 winner 副本，以隔离原有的快照相等检查。修复前 test_submitted、test_turn_99 在三种场景均为 `AssertionError: 0 != 1`，即预期一次恢复失败，实际计零次。删除 retry.status 还会引发 KeyError。补测发现 Python 的 True 与 1 比较相等，test_boolean_turn 在三个场景同样误通过。
+
+**原因与修复**　原判分依赖重试响应的 state、首行 version 和历史长度。现在以准备阶段的会话为基准，检查唯一会话的 ID、idle、整数版本 2、显式空 request_id，逐项对比两个轮次的会话和严格整数编号。核验准备回执、processing、重试请求与成功回执、原始预览快照及 superseded 状态、空绑定和业务数据，保留 late 的 LEASE_LOST 与胜者快照比对。缺失证据按失败处理。
+
+**回归**　运行 `python -m unittest tests.test_reliability_review.MessageRecoveryTests`。包括独立改变 winner 的反例和无变异成功对照。
+
+## V2-D017 · 购买数量变化漏检
+
+**发现与复现**　第二轮独立审查提出订单行 101 在确认后从 [1, 2] 变成 [1, 3]。数组顺序为预占、购买。AI 在临时生成的 Quick 数据副本中只改购买量。修复前 test_target_purchase 和 test_other_purchase 均为 `AssertionError: False is not true`，即所有判分指标仍为零。test_malformed_line 也复现了缺少购买量时误通过。
+
+**原因与修复**　旧逻辑只读最终预占。现在核对每个原订单行的两个整数，购买量必须保持不变，预占须为原值加获胜方案数量，非目标行增量为零。保留行集合检查和原购买上限，新增最终购买上限检查。购买量差异记入 incorrect_reservations。
+
+**回归**　目标和非目标购买量、非目标预占、行新增和删除、缺少购买量以及已有超额预占断言均通过。
+
+## V2-D018 · 实验计划与轮次未严格对应
+
+**发现与复现**　第二轮独立审查发现保持 metadata 不变，将首轮 iteration 从 1 改为 2 后仍可回放。AI 在独立临时目录重建该变异，修复前 test_iteration_mismatch 返回 `AssertionError: ValueError not raised`。重复计划编号、case 或 n 错配、请求移动到另一有效轮次也未被入口拒绝。
+
+**原因与修复**　集合去重掩盖计划重复，回放只判断轮次 ID 是否存在。现在分别建立计划与实际记录索引，拒绝重复、未知及类型错误的字段，按 ID 核对 case、n、iteration。请求须指向实际记录的轮次，且会话和预览编号组合必须匹配该轮准备快照。缺失整轮且没有残留请求时，仍记 missing 失败。
+
+**回归**　运行 `python -m unittest tests.test_reliability_review.ReplayTests`，覆盖四字段、重复、缺失、未知及请求关联。以上三项均为实验判分缺陷。未修改业务服务或原始数据。
+
+## V2-D019 · 无 Git 元数据的源码副本无法运行实验
+
+**复现与修复**　独立审查提出兼容性检查。AI 在无 .git 的临时副本中调用 provenance，修复前 test_without_git 报 `git rev-parse HEAD` 退出码 128。现在仅当项目根目录具有 .git 文件或目录时读取 Git 信息，避免使用外层仓库的 HEAD。无元数据时 commit 与 dirty 均记录为 JSON null，仍按文件内容生成 SHA-256。真实无 Git 副本的 297 项测试通过，记录了 27 个源码哈希。

@@ -88,6 +88,16 @@ class SubmitReturnRequestTest(unittest.TestCase):
         result = submit_return_request(self.conn, USER, confirmation_id)
         self.assertBusiness(result, "CONFIRMATION_INVALID")
 
+    def test_expiry_equality_is_expired(self):
+        now = datetime(2026, 12, 18, tzinfo=timezone.utc)
+        cid = make_confirmation(self.conn, expires_at=now.isoformat())
+        with patch("return_agent.tools.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            self.assertBusiness(submit_return_request(self.conn, USER, cid), "CONFIRMATION_EXPIRED")
+        self.assertEqual(store.get_confirmation(self.conn, cid)["status"], "expired")
+        self.assertEqual(request_count(self.conn, cid), 0)
+        self.assertEqual(store.get_order_line(self.conn, 101, USER)["reserved_qty"], 0)
+
     def test_expired_confirmation_is_marked_expired(self):
         confirmation_id = make_confirmation(
             self.conn, expires_at="2000-01-01T00:00:00+00:00"

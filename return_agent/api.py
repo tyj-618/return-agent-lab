@@ -32,7 +32,7 @@ class Message(BaseModel):
 class SessionInfo(BaseModel):
     session_id: str
     version: int
-    state: Literal["idle", "awaiting_confirmation"]
+    state: Literal["idle", "awaiting_confirmation", "submitted", "cancelled"]
 
 
 class Preview(BaseModel):
@@ -52,6 +52,35 @@ class SessionView(SessionInfo):
 class MessageResult(SessionView):
     trace_id: str
     reason_code: str | None
+
+
+class CurrentSession(SessionView):
+    request_id: int | None = None
+
+
+class PreviewAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    preview_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    expected_version: int = Field(ge=0)
+
+
+class ActionResult(BaseModel):
+    session_id: str
+    version: int
+    preview_id: str
+    reply: str
+    trace_id: str
+
+
+class ConfirmResult(ActionResult):
+    state: Literal["submitted"]
+    request_id: int
+    status: Literal["created"]
+
+
+class CancelResult(ActionResult):
+    state: Literal["cancelled"]
+    status: Literal["cancelled"]
 
 
 class Error(BaseModel):
@@ -76,7 +105,7 @@ def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=Non
         sessions = SQLiteSessions(db_path, clock=clock, seed_new=True)
     if connect is None:
         connect = sessions.connect if isinstance(sessions, SQLiteSessions) else demo_connection
-    app = FastAPI(title="Return Agent · Local Preview", version="R04-A")
+    app = FastAPI(title="Return Agent · Local Demo", version="R04-B")
     service = SessionService(model=model, sessions=sessions, clock=clock, connect=connect)
 
     @app.exception_handler(RequestValidationError)
@@ -85,7 +114,7 @@ def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=Non
 
     @app.exception_handler(ServiceError)
     async def service_error(request: Request, exc: ServiceError):
-        return failure(exc.status, exc.code, str(exc), getattr(request.state, "trace_id", uuid4().hex))
+        return failure(exc.status, exc.code, str(exc), exc.trace_id or getattr(request.state, "trace_id", uuid4().hex))
 
     @app.get("/health")
     def health() -> Health:
@@ -96,8 +125,8 @@ def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=Non
         return SessionInfo.model_validate(service.create(owner))
 
     @app.get("/v1/sessions/{session_id}", responses={404: {"model": Error}, 503: {"model": Error}})
-    def read(session_id: str, owner: str = Depends(identity)) -> SessionView:
-        return SessionView.model_validate(service.read(session_id, owner))
+    def read(session_id: str, owner: str = Depends(identity)) -> CurrentSession:
+        return CurrentSession.model_validate(service.read(session_id, owner))
 
     @app.post("/v1/sessions/{session_id}/messages",
               responses={s: {"model": Error} for s in (404, 409, 422, 503, 504)})
@@ -108,5 +137,25 @@ def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=Non
         result = service.message(session_id, owner, key.strip(), body.text,
                                  body.expected_version, request.state.trace_id)
         return MessageResult.model_validate(result)
+
+    action_errors = {s: {"model": Error} for s in (404, 409, 410, 422, 503)}
+
+    @app.post("/v1/sessions/{session_id}/confirm", responses=action_errors)
+    def confirm(session_id: str, body: PreviewAction, request: Request,
+                key: Annotated[str, Header(alias="Idempotency-Key", pattern=r"\S")],
+                owner: str = Depends(identity)) -> ConfirmResult:
+        request.state.trace_id = uuid4().hex
+        return ConfirmResult.model_validate(service.action(
+            session_id, owner, key.strip(), "confirm", body.preview_id,
+            body.expected_version, request.state.trace_id))
+
+    @app.post("/v1/sessions/{session_id}/cancel", responses=action_errors)
+    def cancel(session_id: str, body: PreviewAction, request: Request,
+               key: Annotated[str, Header(alias="Idempotency-Key", pattern=r"\S")],
+               owner: str = Depends(identity)) -> CancelResult:
+        request.state.trace_id = uuid4().hex
+        return CancelResult.model_validate(service.action(
+            session_id, owner, key.strip(), "cancel", body.preview_id,
+            body.expected_version, request.state.trace_id))
 
     return app

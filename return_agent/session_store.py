@@ -32,7 +32,8 @@ def _decode_preview(preview):
 
 
 class ServiceError(Exception):
-    def __init__(self, status, code, message):
+    def __init__(self, status, code, message, trace_id=None):
+        self.trace_id = trace_id
         super().__init__(message)
         self.status = status
         self.code = code
@@ -66,6 +67,8 @@ class Conversation:
     version: int = 0
     reply: str | None = None
     preview: dict | None = None
+    state: str = "idle"
+    request_id: int | None = None
     # Only the memory implementation embeds history and successful receipts.
     history: list = field(default_factory=list)
     receipts: dict = field(default_factory=dict)
@@ -86,8 +89,16 @@ class Attempt:
         payload = _encode(dict(action="message", text=text, expected_version=version))
         return cls(sid, owner, key, version, hashlib.sha256(payload.encode()).hexdigest(), trace_id)
 
+    @classmethod
+    def action(cls, sid, owner, key, action, preview_id, version, trace_id):
+        if action not in ("confirm", "cancel"):
+            raise ValueError("unsupported action")
+        payload = _encode(dict(action=action, preview_id=preview_id, expected_version=version))
+        return cls(sid, owner, key, version, hashlib.sha256(payload.encode()).hexdigest(), trace_id)
+
 
 class SessionRepository(Protocol):
+    def action(self, op: Attempt, action: str, preview_id: str) -> dict: ...
     def add(self, session: Conversation) -> None: ...
     def get(self, sid: str, owner: str) -> Conversation: ...
     def acquire(self, op: Attempt) -> Conversation | dict: ...
@@ -121,6 +132,9 @@ class MemorySessions:
         self.entries = {}
         self.active = {}
         self.digests = {}
+
+    def action(self, op, action, preview_id):
+        raise ServiceError(503, "STORE_UNAVAILABLE", "确认和取消需要持久化仓储")
 
     def add(self, session):
         self.entries[session.session_id] = (session, Lock())
@@ -209,7 +223,7 @@ class SQLiteSessions:
     def _get(db, sid, owner):
         # A single SELECT keeps the version and active preview in one read snapshot.
         row = db.execute("""
-            SELECT s.version, s.last_reply, p.preview_id, p.order_line_id, p.quantity,
+            SELECT s.version, s.state, s.request_id, s.last_reply, p.preview_id, p.order_line_id, p.quantity,
                    p.product_name, p.policy_version, p.expires_at
             FROM chat_sessions s LEFT JOIN previews p
               ON p.session_id=s.session_id AND p.owner_id=s.owner_id AND p.status='active'
@@ -222,7 +236,8 @@ class SQLiteSessions:
             preview = _decode_preview({k: row[k] for k in (
                 "preview_id", "order_line_id", "quantity", "product_name", "policy_version", "expires_at"
             )})
-        return Conversation(owner, sid, row["version"], row["last_reply"], preview)
+        return Conversation(owner, sid, row["version"], row["last_reply"], preview,
+                            row["state"], row["request_id"])
 
     @staticmethod
     def _expire(db, sid, now):
@@ -243,27 +258,33 @@ class SQLiteSessions:
                 session = self._get(db, sid, owner)
         return session
 
+    def _prepare(self, db, op):
+        session = self._get(db, op.sid, op.owner)
+        row = db.execute("SELECT * FROM operations WHERE session_id=? AND op_key=?",
+                         (op.sid, op.key)).fetchone()
+        if row:
+            _check_key(op, row["payload_digest"])
+            if row["status"] in ("succeeded", "rejected"):
+                receipt = json.loads(row["response_json"])
+                _decode_preview(receipt.get("preview"))
+                return session, None, receipt
+        _check_version(op, session)
+        instant = self._now()
+        now = instant.isoformat()
+        db.execute("""UPDATE operations SET status='expired', lease_until=NULL, updated_at=?
+                      WHERE session_id=? AND status='processing' AND lease_until<=?""",
+                   (now, op.sid, now))
+        if db.execute("SELECT 1 FROM operations WHERE session_id=? AND status='processing'",
+                      (op.sid,)).fetchone():
+            raise _busy()
+        return session, instant, None
+
     def acquire(self, op):
         with self._db(write=True) as db:
-            session = self._get(db, op.sid, op.owner)
-            row = db.execute("SELECT * FROM operations WHERE session_id=? AND op_key=?",
-                             (op.sid, op.key)).fetchone()
-            if row:
-                _check_key(op, row["payload_digest"])
-                if row["status"] == "succeeded":
-                    receipt = json.loads(row["response_json"])
-                    _decode_preview(receipt["preview"])
-                    return receipt
-            _check_version(op, session)
-            # Sample after BEGIN IMMEDIATE, never before waiting for the writer.
-            instant = self._now()
+            session, instant, receipt = self._prepare(db, op)
+            if receipt is not None:
+                return receipt
             now = instant.isoformat()
-            db.execute("""UPDATE operations SET status='expired', lease_until=NULL, updated_at=?
-                          WHERE session_id=? AND status='processing' AND lease_until<=?""",
-                       (now, op.sid, now))
-            if db.execute("SELECT 1 FROM operations WHERE session_id=? AND status='processing'",
-                          (op.sid,)).fetchone():
-                raise _busy()
             db.execute("""
                 INSERT INTO operations(session_id,op_key,action,payload_digest,status,
                                        trace_id,attempt_id,lease_until,created_at,updated_at)
@@ -327,7 +348,7 @@ class SQLiteSessions:
                             state="awaiting_confirmation" if preview else "idle")
             receipt = _encode(response)
             changed = db.execute("""
-                UPDATE chat_sessions SET version=version+1,state=?,last_reply=?,updated_at=?
+                UPDATE chat_sessions SET version=version+1,state=?,request_id=NULL,last_reply=?,updated_at=?
                 WHERE session_id=? AND owner_id=? AND version=?
             """, (response["state"], response["reply"], now, op.sid, op.owner, op.version))
             if changed.rowcount != 1:
@@ -353,3 +374,93 @@ class SQLiteSessions:
                     lease_until=NULL, updated_at=?
                 WHERE session_id=? AND op_key=? AND attempt_id=? AND status='processing'
             """, (now, now, op.sid, op.key, op.attempt_id))
+
+    def action(self, op, action, preview_id):
+        """No model or lease registration. The writer lock covers the entire operation."""
+        with self._db(write=True) as db:
+            session, instant, receipt = self._prepare(db, op)
+            if receipt is not None:
+                return receipt
+            preview = db.execute("""SELECT * FROM previews
+                WHERE preview_id=? AND session_id=? AND owner_id=?""",
+                (preview_id, op.sid, op.owner)).fetchone()
+            if preview is None:
+                raise ServiceError(404, "PREVIEW_NOT_FOUND", "预览不存在")
+            result = self._resolve(db, op, action, session, preview, instant)
+            now = instant.isoformat()
+            status = "rejected" if "http_status" in result else "succeeded"
+            _require_one(db.execute("""
+                INSERT INTO operations(session_id,op_key,action,payload_digest,status,response_json,
+                                       trace_id,attempt_id,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+            """, (op.sid, op.key, action, op.digest, status, _encode(result),
+                  op.trace_id, op.attempt_id, now, now)))
+        return result
+
+    @staticmethod
+    def _resolve(db, op, action, session, preview, instant):
+        pid = preview["preview_id"]
+        now = instant.isoformat()
+        rejection = None
+        confirmation_id = request_id = None
+        if preview["status"] != "active":
+            rejection = "PREVIEW_" + preview["status"].upper(), "预览已结束，请读取当前会话"
+        elif not session.preview or session.preview["preview_id"] != pid:
+            raise ServiceError(409, "PREVIEW_INVALID", "预览与当前会话不符")
+        elif session.preview["expires_at"] <= instant:
+            rejection = "PREVIEW_EXPIRED", "预览已过期，请重新预览"
+        elif action == "confirm":
+            confirmation_id = "c-" + uuid4().hex
+            result = tools.submit_plan_in_transaction(
+                db, op.owner, preview, confirmation_id, instant, create_confirmation=True)
+            if result["ok"]:
+                request_id = result["data"]["request_id"]
+            else:
+                rejection = result["error"]["code"], result["error"]["message"]
+
+        if rejection:
+            code, message = rejection
+            expired = code == "PREVIEW_EXPIRED"
+            if preview["status"] == "active":
+                _finish_preview(db, op, pid, "expired" if expired else "invalid", None, now)
+                _require_one(db.execute("""
+                    UPDATE chat_sessions SET state='idle', updated_at=?
+                    WHERE session_id=? AND owner_id=? AND version=? AND state='awaiting_confirmation'
+                """, (now, op.sid, op.owner, op.version)))
+            # Return the rejection as data. Raising inside the transaction would
+            # roll back both the terminal state and its original receipt.
+            return dict(http_status=410 if expired else 409, code=code, message=message,
+                        trace_id=op.trace_id, retryable=False)
+
+        if action == "confirm":
+            terminal, state, status = "consumed", "submitted", "created"
+            event, reply = "确认退货预览", f"退货申请已提交，申请编号为{request_id}。"
+        else:
+            terminal, state, status = "cancelled", "cancelled", "cancelled"
+            event, reply = "取消退货预览", "已取消当前退货预览。"
+        _finish_preview(db, op, pid, terminal, confirmation_id, now)
+        _require_one(db.execute("""
+            UPDATE chat_sessions SET state=?,version=version+1,request_id=?,last_reply=?,updated_at=?
+            WHERE session_id=? AND owner_id=? AND version=? AND state='awaiting_confirmation'
+        """, (state, request_id, reply, now, op.sid, op.owner, op.version)))
+        turn = [dict(role="user", name=action, content=event), dict(role="assistant", content=reply)]
+        _require_one(db.execute("""INSERT INTO chat_turns(session_id,turn_no,messages_json,created_at)
+                                   VALUES (?,?,?,?)""", (op.sid, op.version + 1, _encode(turn), now)))
+        response = dict(session_id=op.sid, version=op.version + 1, state=state, preview_id=pid,
+                        status=status, reply=reply, trace_id=op.trace_id)
+        if request_id is not None:
+            response["request_id"] = request_id
+        return response
+
+
+def _require_one(cursor):
+    if cursor.rowcount != 1:
+        raise store.StoreError("未能更新唯一目标记录")
+
+
+def _finish_preview(db, op, pid, status, confirmation_id, now):
+    _require_one(db.execute("""
+        UPDATE previews SET status=?,confirmation_id=?,updated_at=?
+        WHERE preview_id=? AND session_id=? AND owner_id=? AND status='active'
+          AND confirmation_id IS NULL
+    """, (status, confirmation_id, now, pid, op.sid, op.owner)))

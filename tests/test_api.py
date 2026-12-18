@@ -164,7 +164,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["preview"], r["preview"])
         self.assertEqual(len(self.model.inputs), 3)
         for path in ("/confirm", "/cancel"):
-            self.assertEqual((await self.client.post(self.url + path)).status_code, 404)
+            self.error(await self.client.post(self.url + path), 422)
 
     async def test_submit_cannot_execute(self):
         self.model.steps = [call("submit_return_request"), {"text": "无法提交"}]

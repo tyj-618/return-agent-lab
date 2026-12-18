@@ -1,6 +1,6 @@
-# R04-A · 本地退货预览 API
+# R04-B · 本地退货 API
 
-本版本演示建会话、对话和生成预览。默认身份为模拟用户 U001，默认模型是离线脚本 DemoModel。脚本只识别下方示例句，其余普通输入返回使用提示。脚本读取查询结果，再请求现有预览工具校验。本地 HTTP 验证只检验服务链路。它没有真实模型回退路径，不能用来衡量自然语言理解能力。
+本版本演示建会话、对话、生成预览、确认和取消。默认身份为模拟用户 U001，默认模型是离线脚本 DemoModel。脚本只识别下方示例句，其余普通输入返回使用提示。脚本读取查询结果，再请求现有预览工具校验。本地 HTTP 验证只检验服务链路。它没有真实模型回退路径，不能用来衡量自然语言理解能力。
 
 ## 安装和运行
 
@@ -16,7 +16,7 @@ python -m uvicorn return_agent.api:create_app --factory --host 127.0.0.1 --port 
 
 已有 uv 虚拟环境时可用 `uv pip install --python .venv/bin/python -r requirements-api.txt`。无需 .env 和 API Key。用浏览器打开 [Swagger UI](http://127.0.0.1:8000/docs)，选择接口后点击 Try it out。机器可读契约见 [OpenAPI JSON](http://127.0.0.1:8000/openapi.json)。服务只适合单进程本机演示，切勿暴露到公网。
 
-## v3 预览兼容性
+## 预览兼容性
 
 SQLite 以 previews 为当前预览来源，原始方案哈希仅保存在内部。生成时间取工具成功时刻，30 分钟后到期。GET 可惰性标记到期，不改变版本。旧 v2 展示预览在迁移时失效，原回执保留，需用新键重新生成。发布前和写事务中都会核验订单快照。若失败，GET 仍可读取此前有效的预览。详见[预览生命周期](preview-lifecycle.md)。
 
@@ -27,6 +27,8 @@ flowchart TD
     A[HTTP] --> B[FastAPI 路由 / Pydantic / 身份依赖]
     B --> C[SessionService]
     C --> D[SessionRepository / SQLiteSessions]
+    D -->|确认或取消| L[确定性短事务与回执]
+    L --> K
     D --> E{消息类型}
     E -->|文字确认| F[仅提示独立确认操作]
     E -->|普通消息| G[PreviewAgent 复用 Agent.run]
@@ -49,14 +51,16 @@ flowchart TD
 |---|---|---|
 | GET /health | 无 | 200，status 为 ok |
 | POST /v1/sessions | JSON 空对象 {} | 201，session_id、version=0、state=idle |
-| GET /v1/sessions/{session_id} | 路径会话 ID | 200，session_id、version、state、reply、preview |
-| POST /v1/sessions/{session_id}/messages | Idempotency-Key 头及 JSON 消息 | 200，读取会话的全部字段，另含 trace_id、reason_code |
+| GET /v1/sessions/{session_id} | 路径会话 ID | 200，session_id、version、state、reply、preview、request_id |
+| POST /v1/sessions/{session_id}/messages | Idempotency-Key 头及 JSON 消息 | 200，session_id、version、state、reply、preview、trace_id、reason_code |
+| POST /v1/sessions/{session_id}/confirm | Idempotency-Key、preview_id、expected_version | 200，submitted，含 request_id 和原预览编号 |
+| POST /v1/sessions/{session_id}/cancel | 同上 | 200，cancelled，不撤销已有申请 |
 
-两个请求体都拒绝额外字段，包括 current_user_id。消息 text 必须为字符串，去首尾空白后 1–2000 字符。expected_version 必须为非负整数，拒绝布尔值和数字字符串。Idempotency-Key 去首尾空白后不得为空。
+所有请求体都拒绝额外字段，包括 current_user_id。消息 text 必须为字符串，去首尾空白后 1–2000 字符。expected_version 必须为非负整数，拒绝布尔值和数字字符串。Idempotency-Key 去首尾空白后不得为空。
 
 先检查会话归属，再按会话和键查成功回执，最后校验版本。同键且规范化 text 和 expected_version 均相同，返回原响应（含原 trace_id），无需更新版本即可重试。新消息成功后版本加一。执行失败记录状态与摘要，未写成功回执，不推进版本。同键同参且版本仍匹配可重试。重放历史响应不代表当前状态，读取最新状态请用 GET。即使已超过 30 分钟，重放仍返回原始 expires_at 和当时的状态，不重新运行模型，不激活过期预览，也不覆盖后续版本、回复或新预览。
 
-初始 reply、preview 为 null。普通消息成功后替换旧预览，最后一次预览失败时不保留之前的成功结果。有效预览对应 awaiting_confirmation，从工具成功时起有效 30 分钟。过期后 GET 返回 idle 和空预览，读取不改变版本。业务拒绝仍返回 200，reason_code 取自工具，例如 INSUFFICIENT_QUANTITY。文字“确认提交”更新最近回复，版本加一。保留有效预览的原编号和 expires_at，不续期，只保存会话轮次和回执，不调用模型，不创建确认记录或退货申请，不改变任何订单行的 reserved_qty。没有 confirm 或 cancel 路由。
+初始 reply、preview 为 null。普通消息成功后替换旧预览，最后一次预览失败时不保留之前的成功结果。有效预览对应 awaiting_confirmation，从工具成功时起有效 30 分钟。过期后 GET 返回 idle 和空预览，读取不改变版本。业务拒绝仍返回 200，reason_code 取自工具，例如 INSUFFICIENT_QUANTITY。文字“确认提交”更新最近回复，版本加一。保留有效预览的原编号和 expires_at，不续期，只保存会话轮次和回执，不调用模型，不创建确认记录或退货申请，不改变任何订单行的 reserved_qty。正式操作见[确认和取消契约、错误码与重试](confirmation-and-cancellation.md)。三个写动作共享幂等键，显式操作只接受非空 preview_id 和 expected_version。成功后版本加一，GET 返回空预览和最新回复，仅 submitted 有申请编号。
 
 ## 用 curl 验证
 
@@ -78,6 +82,14 @@ curl -sS "$url/messages" -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: demo-2' \
   -d '{"text":"确认提交","expected_version":1}'
 curl -sS "$url"
+```
+
+继续在临时演示库操作。文字提示后版本为 2。下面默认确认，若要取消则先改为 action=cancel。重放时重复最后一条 curl，保留原 body 和键。
+
+```bash
+action=confirm
+body=$(curl -sS "$url" | python3 -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(dict(preview_id=s["preview"]["preview_id"],expected_version=s["version"])))')
+curl -sS "$url/$action" -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-3' -d "$body"
 ```
 
 首条消息的响应示例（编号已简写）如下。
@@ -123,4 +135,4 @@ curl -sS "$url"
 
 ## 限制与后续衔接
 
-默认 SQLite 模式支持重启后恢复已提交轮次和原回执。内存替代实现不提供跨进程恢复。身份仍为模拟依赖，历史和回执没有自动清理策略。业务预览持久化到 previews，目前只允许读取和替换。没有独立确认和取消接口。
+默认 SQLite 模式支持重启后恢复已提交轮次和原回执。内存替代实现不提供跨进程恢复。身份仍为模拟依赖，历史和回执没有自动清理策略。确认和取消仅支持 SQLite 仓储，MemorySessions 仅供消息测试，显式操作返回 503。

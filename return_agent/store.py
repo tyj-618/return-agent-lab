@@ -4,7 +4,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+ACTION_SCHEMA = SCHEMA_PATH.with_name("schema_v4.sql")
 PREVIEW_SCHEMA = SCHEMA_PATH.with_name("schema_v3.sql")
 SESSION_SCHEMA = SCHEMA_PATH.with_name("schema_v2.sql")
 _REQUIRED_TABLES = ("order_lines", "return_requests", "confirmations")
@@ -88,11 +89,15 @@ def _apply_schema(conn, path):
 
 
 def init_schema(conn, *, seed_new=False):
+    if conn.in_transaction:
+        raise StoreError("迁移需要独立事务")
     try:
-        conn.execute("PRAGMA foreign_keys = ON")
+        # SQLite requires this connection-local switch before BEGIN when
+        # rebuilding a referenced parent. Validate all references before COMMIT.
+        conn.execute("PRAGMA foreign_keys = OFF")
         with transaction(conn):
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, SCHEMA_VERSION):
                 raise StoreError(f"不支持的数据库版本 {version}，拒绝迁移")
             tables = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
@@ -107,16 +112,27 @@ def init_schema(conn, *, seed_new=False):
                 _apply_schema(conn, SESSION_SCHEMA)
             elif not {"chat_sessions", "chat_turns", "operations"}.issubset(tables):
                 raise StoreError("缺少会话表")
+            if version < 3:
+                _apply_schema(conn, PREVIEW_SCHEMA)
+            elif "previews" not in tables:
+                raise StoreError("缺少预览表")
             if version == SCHEMA_VERSION:
-                if "previews" not in tables:
-                    raise StoreError("缺少预览表")
                 return
-            _apply_schema(conn, PREVIEW_SCHEMA)
+            # v3 never produced bindings. Do not legitimize a manual write
+            # that bypassed the v4 transition checks.
+            if conn.execute("""SELECT 1 FROM previews WHERE status='consumed'
+                               OR confirmation_id IS NOT NULL LIMIT 1""").fetchone():
+                raise StoreError("旧版预览存在异常确认绑定，拒绝迁移")
+            _apply_schema(conn, ACTION_SCHEMA)
             if seed_new and version == 0:
                 _seed_rows(conn)
+            if conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise StoreError("迁移外键检查失败")
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     except (sqlite3.Error, OSError) as e:
         raise _to_store_error(e, "init_schema") from e
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
 
 
 def _seed_rows(conn):
@@ -223,13 +239,15 @@ def transaction(conn):
 def create_confirmation(conn, *, confirmation_id, user_id, order_line_id, quantity,
                         policy_version, plan_hash, created_at, expires_at):
     try:
-        conn.execute(
+        cursor = conn.execute(
             "INSERT INTO confirmations (confirmation_id, user_id, order_line_id, quantity, "
             "policy_version, plan_hash, created_at, expires_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (confirmation_id, user_id, order_line_id, quantity,
              policy_version, plan_hash, created_at, expires_at),
         )
+        if cursor.rowcount != 1:
+            raise StoreError("业务记录未写入")
     except sqlite3.Error as e:
         raise _to_store_error(e, "create_confirmation") from e
 
@@ -284,6 +302,8 @@ def create_return_request(conn, *, owner_id, order_line_id, quantity,
             "confirmation_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (owner_id, order_line_id, quantity, policy_version, confirmation_id, created_at),
         )
+        if cursor.rowcount != 1:
+            raise StoreError("业务记录未写入")
     except sqlite3.Error as e:
         raise _to_store_error(e, "create_return_request") from e
     return cursor.lastrowid

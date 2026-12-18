@@ -174,47 +174,45 @@ def submit_return_request(conn, current_user_id, confirmation_id):
                 store.update_confirmation_status(conn, confirmation_id, "expired")
                 return _business("CONFIRMATION_EXPIRED")
 
-            order_line = store.get_order_line(conn, order_line_id, current_user_id)
-            if order_line is None:
-                store.update_confirmation_status(conn, confirmation_id, "invalid")
-                return _business("PLAN_CHANGED")
-            if compute_plan_hash(order_line, quantity) != confirmation["plan_hash"]:
-                store.update_confirmation_status(conn, confirmation_id, "invalid")
-                return _business("PLAN_CHANGED")
-            if confirmation["policy_version"] != POLICY_VERSION:
-                store.update_confirmation_status(conn, confirmation_id, "invalid")
-                return _business("POLICY_CHANGED")
-
-            verdict = validate_return_request(
-                current_user_id, {**order_line, "owner_id": current_user_id}, quantity
+            result = submit_plan_in_transaction(
+                conn, current_user_id, plan, confirmation_id, datetime.now(timezone.utc)
             )
-            reason_code = verdict["reason_code"]
-            if reason_code != OK:
+            if not result["ok"]:
                 store.update_confirmation_status(conn, confirmation_id, "invalid")
-                return _error(
-                    "business",
-                    reason_code,
-                    REJECTION_MESSAGES.get(reason_code, "暂时无法判断"),
-                )
-
-            request_id = store.create_return_request(
-                conn,
-                owner_id=current_user_id,
-                order_line_id=order_line_id,
-                quantity=quantity,
-                policy_version=confirmation["policy_version"],
-                confirmation_id=confirmation_id,
-                created_at=datetime.now(timezone.utc).isoformat(),
-            )
-            store.increment_reserved(conn, order_line_id, quantity)
-            store.update_confirmation_status(conn, confirmation_id, "used", request_id)
-            return _ok({
-                "request_id": request_id,
-                "status": "created",
-                "order_line_id": order_line_id,
-                "quantity": quantity,
-            })
+            return result
     except store.StoreTimeout:
         return _error("system", "TIMEOUT", "订单存储响应超时")
     except store.StoreError:
         return _error("system", "TRANSACTION_FAILED", "提交失败，未产生申请或数量占用")
+
+
+def submit_plan_in_transaction(conn, owner, plan, confirmation_id, now, *, create_confirmation=False):
+    """Caller owns the transaction and verifies expiry. HTTP creates a fresh
+    confirmation only after validation. CLI supplies its existing pending ID.
+    """
+    if not conn.in_transaction:
+        raise store.StoreError("提交需要写事务")
+    line_id, quantity = plan["order_line_id"], plan["quantity"]
+    line = store.get_order_line(conn, line_id, owner)
+    if (line is None or compute_plan_hash(line, quantity) != plan["plan_hash"]
+            or (create_confirmation and line["product_name"] != plan["product_name"])):
+        return _business("PLAN_CHANGED")
+    if plan["policy_version"] != POLICY_VERSION:
+        return _business("POLICY_CHANGED")
+    verdict = validate_return_request(owner, {**line, "owner_id": owner}, quantity)
+    if verdict["reason_code"] != OK:
+        return _business(verdict["reason_code"])
+
+    if create_confirmation:
+        store.create_confirmation(conn, confirmation_id=confirmation_id, user_id=owner,
+                                  order_line_id=line_id, quantity=quantity,
+                                  policy_version=plan["policy_version"], plan_hash=plan["plan_hash"],
+                                  created_at=now.isoformat(), expires_at=plan["expires_at"])
+    request_id = store.create_return_request(
+        conn, owner_id=owner, order_line_id=line_id, quantity=quantity,
+        policy_version=plan["policy_version"], confirmation_id=confirmation_id,
+        created_at=now.isoformat(),
+    )
+    store.increment_reserved(conn, line_id, quantity)
+    store.update_confirmation_status(conn, confirmation_id, "used", request_id)
+    return _ok(dict(request_id=request_id, status="created", order_line_id=line_id, quantity=quantity))

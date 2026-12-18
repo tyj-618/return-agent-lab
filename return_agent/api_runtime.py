@@ -25,7 +25,9 @@ class PreviewAgent(Agent):
         super().__init__(model, conn, owner, ApiTrace(trace_id), system_prompt=PROMPT)
         self.wall_clock = wall_clock
         self.preview_at = None
+        self.preview_product_name = None
         self.reason_code = None
+        self._first_plans = {}
 
     def _execute(self, call):
         result, clear = super()._execute(call)
@@ -33,11 +35,18 @@ class PreviewAgent(Agent):
         if error.get("code") in {"TIMEOUT", "STORE_UNAVAILABLE"}:
             raise store.StoreError(error["code"])
         if call.get("name") == "preview_return_request":
-            # Only the last attempt in this turn may produce a usable preview.
-            self.preview_at = self.wall_clock() if result["ok"] else None
             self.reason_code = error.get("code") if error.get("category") == "business" else None
-            if not result["ok"]:
-                self.pending_plan = None
+            if result["ok"]:
+                # A repeated call for the same item and quantity cannot renew
+                # the plan or silently replace its original hash within a turn.
+                data = result["data"]
+                plan = data["plan"]
+                key = (plan["order_line_id"], plan["quantity"])
+                if key not in self._first_plans:
+                    self._first_plans[key] = (plan.copy(), self.wall_clock(), data["product_name"])
+                self.pending_plan, self.preview_at, self.preview_product_name = self._first_plans[key]
+            else:
+                self.pending_plan = self.preview_at = self.preview_product_name = None
         return result, clear
 
 

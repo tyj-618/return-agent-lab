@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -387,7 +388,6 @@ service.message(sid, "U001", "k", text, 0, "committed")
     async def test_database_rejects_two_processing_rows(self):
         task, release = await self.block()
         try:
-            import sqlite3
             with self.assertRaises(sqlite3.IntegrityError):
                 self.sql("""INSERT INTO operations
                             SELECT session_id,'other',action,payload_digest,status,response_json,
@@ -479,3 +479,291 @@ service.message(sid, "U001", "k", text, 0, "committed")
             release.set()
         self.assertEqual((await new).status_code, 200)
         self.assertEqual(len(self.turns()), 1)
+
+    async def test_order_change_between_recheck_and_commit(self):
+        from return_agent.session_store import SQLiteSessions
+
+        with patch.object(self.model, "chat", side_effect=[
+                tool_call("preview_return_request", order_line_id=102, quantity=1),
+                {"text": "此前方案"}]):
+            self.assertEqual((await self.send(self.a)).status_code, 200)
+        previous = await self.read(self.a), self.turns()
+        commit = SQLiteSessions.commit
+        writes = []
+
+        def race(repo, *args, **kwargs):
+            # After _run's read-only check, before BEGIN IMMEDIATE.
+            self.sql("UPDATE order_lines SET reserved_qty=purchased_qty WHERE order_line_id=101")
+            writes.append(self.business())
+            return commit(repo, *args, **kwargs)
+
+        try:
+            with patch.object(SQLiteSessions, "commit", race):
+                res = await self.send(self.a, key="next", version=1)
+            self.assertEqual(len(writes), 1)
+            self.assertEqual(self.business(), writes[0])
+            self.assertEqual((res.status_code, res.json().get("code")), (409, "PLAN_CHANGED"))
+            self.assertEqual((await self.read(self.a), self.turns()), previous)
+            self.assertEqual(self.sql("SELECT order_line_id,status FROM previews"), [(102, "active")])
+            self.assertEqual(self.sql("SELECT status,response_json FROM operations WHERE op_key='next'"),
+                             [("failed", None)])
+        finally:
+            self.sql("UPDATE order_lines SET reserved_qty=0 WHERE order_line_id=101")
+
+    def previews(self):
+        with closing(store.connect(self.path)) as db:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM previews WHERE session_id=? ORDER BY rowid", (self.sid,))]
+
+    async def test_persist_original_tool_snapshot(self):
+        result = (await self.send(self.a)).json()
+        data = json.loads(self.model.calls[-1][-1]["content"])["data"]
+        plan = data["plan"]
+        row, = self.previews()
+        self.assertEqual(data["product_name"], "蓝色 T 恤")
+        self.assertEqual(row["product_name"], data["product_name"])
+        self.assertEqual(result["preview"]["product_name"], data["product_name"])
+        self.assertEqual({k: row[k] for k in plan}, plan)
+        self.assertEqual((row["owner_id"], row["session_id"], row["status"]), ("U001", self.sid, "active"))
+        self.assertEqual(row["preview_id"], result["preview"]["preview_id"])
+        self.assertNotIn("plan_hash", result["preview"])
+        self.assertIsNone(row["confirmation_id"])
+        self.assertEqual(datetime.fromisoformat(row["created_at"]), self.now)
+        self.assertEqual(datetime.fromisoformat(row["expires_at"]), self.now + timedelta(minutes=30))
+        self.assertEqual(self.sql("SELECT preview_json FROM chat_sessions"), [(None,)])
+        self.now += timedelta(minutes=10)
+        self.assertEqual((await self.read(await self.restart()))["preview"], result["preview"])
+        self.assertEqual(self.previews(), [row])
+
+    async def test_preview_replacement_and_old_replay(self):
+        first = (await self.send(self.a)).json()
+        second = (await self.send(self.a, key="second", version=1)).json()
+        rows = self.previews()
+        self.assertEqual([r["status"] for r in rows], ["superseded", "active"])
+        self.assertNotEqual(rows[0]["preview_id"], rows[1]["preview_id"])
+        self.assertEqual((await self.send(self.a)).json(), first)
+        self.assertEqual(self.previews(), rows)
+        self.assertEqual((await self.read(self.a))["preview"], second["preview"])
+
+    async def test_ordinary_message_supersedes_preview(self):
+        await self.send(self.a)
+        r = await self.send(self.a, "换个商品", "b", 1)
+        self.assertEqual((r.json()["state"], r.json()["preview"]), ("idle", None))
+        self.assertEqual(self.previews()[0]["status"], "superseded")
+
+    async def test_hint_never_rewrites_preview(self):
+        await self.send(self.a)
+        rows = self.previews()
+        self.now += timedelta(minutes=15)
+        r = await self.send(self.a, "确认提交", "b", 1)
+        self.assertEqual(r.json()["version"], 2)
+        self.assertEqual(self.previews(), rows)
+        self.assertEqual(len(self.model.calls), 3)
+
+    async def test_model_failure_preserves_preview_row(self):
+        await self.send(self.a)
+        before = self.previews()
+        with patch.object(self.model, "chat", side_effect=TimeoutError):
+            self.assertEqual((await self.send(self.a, key="b", version=1)).status_code, 504)
+        self.assertEqual(self.previews(), before)
+        self.assertEqual((await self.read(self.a))["version"], 1)
+
+    async def test_expiry_boundary_is_terminal(self):
+        original = (await self.send(self.a)).json()
+        self.now += timedelta(minutes=30)
+        b = await self.restart()
+        view = await self.read(b)
+        self.assertEqual((view["state"], view["preview"], view["version"]), ("idle", None, 1))
+        self.assertEqual(self.previews()[0]["status"], "expired")
+        self.assertEqual((await self.send(b)).json(), original)
+        self.assertEqual(self.previews()[0]["status"], "expired")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.sql("UPDATE previews SET status='active'")
+
+    async def test_preview_snapshot_constraints(self):
+        await self.send(self.a)
+        row, = self.previews()
+        for field, value in (("owner_id", "U002"), ("order_line_id", 501), ("quantity", 0),
+                             ("quantity", 1.5), ("status", "unknown"), ("status", "active")):
+            with self.subTest(field=field, value=value), self.assertRaises(sqlite3.IntegrityError):
+                bad = dict(row, preview_id="invalid", status="invalid")
+                bad[field] = value
+                self.sql(f"INSERT INTO previews ({','.join(bad)}) VALUES ({','.join('?' for _ in bad)})",
+                         tuple(bad.values()))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.sql("UPDATE previews SET plan_hash='forged'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.sql("UPDATE chat_sessions SET preview_json='{}'")
+
+    async def test_preview_owner_isolation(self):
+        b = self.app("U002")
+        sid = await self.create(b)
+        await self.send(self.a)
+        await self.send(b, sid=sid)
+        self.assertEqual(self.sql("SELECT owner_id,session_id,order_line_id FROM previews ORDER BY owner_id"),
+                         [("U001", self.sid, 101), ("U002", sid, 501)])
+        await self.send(self.a, "重选", "next", 1)
+        self.assertEqual((await self.read(b, sid))["preview"]["order_line_id"], 501)
+        self.assertEqual(self.sql("SELECT owner_id FROM previews WHERE status='active'"), [("U002",)])
+
+    async def check_preview_rollback(self, point):
+        await self.send(self.a)
+        before = self.previews(), self.turns(), await self.read(self.a)
+        self.sql(f"""CREATE TRIGGER inject {point}
+                     BEGIN SELECT RAISE(ABORT, 'injected'); END""")
+        r = await self.send(self.a, key="new", version=1)
+        self.assertEqual((r.status_code, r.json()["code"]), (503, "STORE_UNAVAILABLE"))
+        self.assertEqual((self.previews(), self.turns(), await self.read(self.a)), before)
+        self.assertEqual(self.sql("SELECT status,response_json FROM operations WHERE op_key='new'"),
+                         [("failed", None)])
+
+    async def test_after_preview_insert_rollback(self):
+        await self.check_preview_rollback("AFTER INSERT ON previews")
+
+    async def test_session_update_rollback(self):
+        await self.check_preview_rollback("BEFORE UPDATE OF version ON chat_sessions")
+
+    async def test_preview_receipt_rollback(self):
+        await self.check_preview_rollback("BEFORE UPDATE ON operations WHEN NEW.status='succeeded'")
+
+    async def test_late_preview_cannot_replace_winner(self):
+        entered, release = threading.Event(), threading.Event()
+        model = DemoModel()
+        chat = model.chat
+
+        def delayed(*args, **kwargs):
+            result = chat(*args, **kwargs)
+            if result.get("text"):
+                entered.set()
+                if not release.wait(8):
+                    raise RuntimeError()
+            return result
+
+        model.chat = delayed
+        old = asyncio.create_task(self.send(self.app(model=model)))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+            self.now += timedelta(seconds=90)
+            winner = (await self.send(self.a)).json()
+        finally:
+            release.set()
+        self.assertEqual((await old).json()["code"], "LEASE_LOST")
+        self.assertEqual([(p["preview_id"], p["status"]) for p in self.previews()],
+                         [(winner["preview"]["preview_id"], "active")])
+
+    async def test_repeated_tool_does_not_renew_same_plan(self):
+        start = self.now
+        steps = iter([tool_call("preview_return_request", order_line_id=101, quantity=1),
+                      tool_call("preview_return_request", order_line_id=101, quantity=1),
+                      {"text": "预览完成"}])
+
+        def repeat(messages, tools, timeout):
+            if messages[-1]["role"] == "tool":
+                self.now += timedelta(seconds=5)
+            return next(steps)
+
+        with patch.object(self.model, "chat", repeat):
+            result = (await self.send(self.a)).json()
+        self.assertEqual(datetime.fromisoformat(result["preview"]["expires_at"]),
+                         start + timedelta(minutes=30))
+
+    async def test_repeated_tool_cannot_replace_original_hash(self):
+        steps = iter([tool_call("preview_return_request", order_line_id=101, quantity=1),
+                      tool_call("preview_return_request", order_line_id=101, quantity=1),
+                      {"text": "预览完成"}])
+
+        def repeat(messages, tools, timeout):
+            if len(messages) == 4:
+                # The line remains eligible for one item but no longer matches the first plan.
+                self.sql("UPDATE order_lines SET reserved_qty=1 WHERE order_line_id=101")
+            return next(steps)
+
+        try:
+            with patch.object(self.model, "chat", repeat):
+                res = await self.send(self.a)
+            self.assertEqual((res.status_code, res.json().get("code")), (409, "PLAN_CHANGED"))
+            self.assertEqual(self.previews(), [])
+            self.assertEqual(self.turns(), [])
+        finally:
+            self.sql("UPDATE order_lines SET reserved_qty=0 WHERE order_line_id=101")
+
+    async def test_terminal_preview_cannot_be_replaced_in_place(self):
+        await self.send(self.a)
+        row, = self.previews()
+        await self.send(self.a, "换商品", "b", 1)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.sql(f"INSERT OR REPLACE INTO previews ({','.join(row)}) VALUES ({','.join('?' for _ in row)})",
+                     tuple(row.values()))
+        self.assertEqual(self.previews()[0]["status"], "superseded")
+
+    async def test_hint_at_expiry_does_not_reactivate(self):
+        await self.send(self.a)
+        self.now += timedelta(minutes=30)
+        result = (await self.send(self.a, "确认提交", "hint", 1)).json()
+        self.assertEqual((result["version"], result["preview"], result["state"]), (2, None, "idle"))
+        self.assertEqual(self.previews()[0]["status"], "expired")
+        self.assertEqual(len(self.model.calls), 3)
+
+    async def check_product_rename(self, *, repeat=False, after_recheck=False):
+        from return_agent.session_store import SQLiteSessions
+
+        version = 0
+        if repeat or after_recheck:
+            with patch.object(self.model, "chat", side_effect=[
+                    tool_call("preview_return_request", order_line_id=102, quantity=1),
+                    {"text": "此前方案"}]):
+                self.assertEqual((await self.send(self.a)).status_code, 200)
+            version = 1
+        before = await self.read(self.a), self.turns(), self.previews()
+        receipts = self.sql("SELECT response_json FROM operations WHERE status='succeeded'")
+        self.assertEqual(self.sql("SELECT product_name FROM order_lines WHERE order_line_id=101"),
+                         [("蓝色 T 恤",)])
+        seen = []
+        writes = []
+        commit = SQLiteSessions.commit
+
+        def rename():
+            self.sql("UPDATE order_lines SET product_name='红色外套' WHERE order_line_id=101")
+            writes.append(self.business())
+
+        def answer(messages, tools, timeout):
+            if messages[-1]["role"] == "user":
+                return tool_call("preview_return_request", order_line_id=101, quantity=1)
+            seen.append(json.loads(messages[-1]["content"])["data"])
+            if len(seen) == 1 and not after_recheck:
+                rename()
+                if repeat:
+                    return tool_call("preview_return_request", order_line_id=101, quantity=1)
+            return {"text": "已生成蓝色 T 恤预览"}
+
+        def publish(repo, *args, **kwargs):
+            if after_recheck:
+                rename()
+            return commit(repo, *args, **kwargs)
+
+        try:
+            with (patch.object(self.model, "chat", answer),
+                  patch.object(SQLiteSessions, "commit", side_effect=publish, autospec=True) as save):
+                res = await self.send(self.a, key="rename", version=version)
+            data = res.json()
+            self.assertEqual((res.status_code, data.get("code")), (409, "PLAN_CHANGED"),
+                             (data, self.sql("SELECT status FROM operations WHERE op_key='rename'")))
+            self.assertEqual(save.call_count, int(after_recheck))
+            self.assertEqual([d["product_name"] for d in seen],
+                             ["蓝色 T 恤", "红色外套"] if repeat else ["蓝色 T 恤"])
+            self.assertEqual(writes, [self.business()])
+            self.assertEqual((await self.read(self.a), self.turns(), self.previews()), before)
+            self.assertEqual(self.sql("SELECT response_json FROM operations WHERE status='succeeded'"), receipts)
+            self.assertEqual(self.sql("SELECT status,response_json FROM operations WHERE op_key='rename'"),
+                             [("failed", None)])
+        finally:
+            self.sql("UPDATE order_lines SET product_name='蓝色 T 恤' WHERE order_line_id=101")
+
+    async def test_product_rename_before_reply(self):
+        await self.check_product_rename()
+
+    async def test_product_rename_between_recheck_and_commit(self):
+        await self.check_product_rename(after_recheck=True)
+
+    async def test_product_rename_between_repeated_previews(self):
+        await self.check_product_rename(repeat=True)

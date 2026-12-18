@@ -4,7 +4,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+PREVIEW_SCHEMA = SCHEMA_PATH.with_name("schema_v3.sql")
 SESSION_SCHEMA = SCHEMA_PATH.with_name("schema_v2.sql")
 _REQUIRED_TABLES = ("order_lines", "return_requests", "confirmations")
 
@@ -91,7 +92,7 @@ def init_schema(conn, *, seed_new=False):
         conn.execute("PRAGMA foreign_keys = ON")
         with transaction(conn):
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, SCHEMA_VERSION):
+            if version not in (0, 1, 2, SCHEMA_VERSION):
                 raise StoreError(f"不支持的数据库版本 {version}，拒绝迁移")
             tables = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
@@ -102,11 +103,15 @@ def init_schema(conn, *, seed_new=False):
                 _apply_schema(conn, SCHEMA_PATH)
             elif not set(_REQUIRED_TABLES).issubset(tables):
                 raise StoreError("缺少原始业务表，拒绝迁移")
+            if version < 2:
+                _apply_schema(conn, SESSION_SCHEMA)
+            elif not {"chat_sessions", "chat_turns", "operations"}.issubset(tables):
+                raise StoreError("缺少会话表")
             if version == SCHEMA_VERSION:
-                if not {"chat_sessions", "chat_turns", "operations"}.issubset(tables):
-                    raise StoreError("缺少会话表")
+                if "previews" not in tables:
+                    raise StoreError("缺少预览表")
                 return
-            _apply_schema(conn, SESSION_SCHEMA)
+            _apply_schema(conn, PREVIEW_SCHEMA)
             if seed_new and version == 0:
                 _seed_rows(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

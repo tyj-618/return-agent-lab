@@ -111,7 +111,8 @@ def preview_return_request(conn, current_user_id, order_line_id, quantity):
         "plan_hash": compute_plan_hash(order_line, quantity),
     }
     summary = f"订单行 {order_line_id}，退货数量 {quantity}（规则版本 {POLICY_VERSION}）"
-    return _ok({"allowed": True, "plan": plan, "summary": summary})
+    return _ok({"allowed": True, "plan": plan, "summary": summary,
+                "product_name": order_line["product_name"]})
 
 
 CONFIRMATION_MESSAGES = {

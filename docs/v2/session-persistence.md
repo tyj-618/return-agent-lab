@@ -1,11 +1,13 @@
-# R03 · SQLite 会话持久化与执行权
+# R04-A · SQLite 会话持久化与执行权
 
-基准为 R02 合并提交 `d22fecfa4595889cda30e8d068cca7169a12a5d4`。保持[四个 HTTP 接口](api.md)、模拟身份和离线脚本模型。默认 `create_app()` 在工厂调用时初始化 `return_agent/data/sessions.db`，模块导入不会连接数据库。原 CLI 默认使用另一个文件 `return_agent/data/demo.db`。本次验证只用临时文件。
+基准为 R03 合并提交 `75b293d0e8d4fc79f6667e18a5d67791705ff1ef`。保持[四个 HTTP 接口](api.md)、模拟身份和离线脚本模型。默认 `create_app()` 在工厂调用时初始化 `return_agent/data/sessions.db`，模块导入不会连接数据库。原 CLI 默认使用另一个文件 `return_agent/data/demo.db`。本次验证只用临时文件。
 
 ## 存储结构
 
 ```mermaid
 erDiagram
+    chat_sessions ||--o{ previews : "归属"
+    order_lines ||--o{ previews : "快照"
     chat_sessions ||--o{ chat_turns : "完整轮次"
     chat_sessions ||--o{ operations : "请求回执"
     chat_sessions {
@@ -43,18 +45,18 @@ erDiagram
     confirmations o|--o| return_requests : "确认绑定"
 ```
 
-业务表保持 v1 结构，历史种子申请可没有确认。会话表与业务表之间没有新增外键。展示型 preview_json 保存 preview_id、product_name、order_line_id、quantity、policy_version 和 expires_at。服务按时钟过滤过期预览，GET 不写库，数据库 state 表示上次提交时的快照。回执保留当时的状态和有效期。没有正式 previews 表。
+原业务表保留。v3 以 previews 为业务快照来源，同时按用户绑定会话和订单行。preview_json 退役并保持 NULL。GET 发现过期时以短事务标记 expired 和 idle，不推进会话版本。旧展示预览失效并提示重新生成，历史成功回执原样保留。详见[预览生命周期](preview-lifecycle.md)。
 
 每个成功消息产生一个 turn_no，等于新版本号。messages_json 仅保存本轮用户消息、assistant 消息、工具调用及其对应结果，保留调用 ID 和参数原文。系统提示词每次从运行时代码构造。文字“确认提交”也保存用户和提示回复，推进版本，保留仍有效的预览和到期时间，不调用模型、不写业务表。usage_json 当前留空，不能将其解读为零消耗。
 
 ## 初始化、备份和回退
 
-1. 迁移已有文件前先停止写入，使用 SQLite 备份接口制作独立备份；再复制一份测试副本。只对副本演练迁移，核对三张业务表的行内容、外键与完整性，再安排实际切换。CLI 也调用共享的 init_schema，启动新版 CLI 前同样要备份其 v1 文件。
-2. `store.init_schema` 先启用外键，在 BEGIN IMMEDIATE 内读取 user_version。空库运行原 schema.sql 再运行 schema_v2.sql。已有 v1 保留业务表，仅运行增量脚本。默认 API 只给全新库加合成种子。成功时设置版本 2，同事务提交。用 sqlite3.complete_statement 分割完整语句，逐条 execute，避免 executescript 隐式提交。
-3. v2 重启只核对表是否齐全，不重建、不重新播种。非空无版本库、缺少业务表或未知更高版本拒绝启动。运行时检查不等于完整结构审计。迁移失败回滚本次 DDL 和版本号。
+1. 迁移已有文件前先停止写入，使用 SQLite 备份接口制作独立备份；再复制一份测试副本。只对副本演练迁移，核对三张业务表的行内容、外键与完整性，再安排实际切换。CLI 也调用共享的 init_schema，启动新版 CLI 前同样要备份其 v1 或 v2 文件。
+2. `store.init_schema` 先启用外键，在 BEGIN IMMEDIATE 内读取 user_version。空库依次运行 schema.sql、schema_v2.sql、schema_v3.sql。v1 执行两份增量脚本，v2 只执行 schema_v3.sql。默认 API 只给全新库加合成种子。成功时设置版本 3，同事务提交。用 sqlite3.complete_statement 分割完整语句，逐条 execute，避免 executescript 隐式提交。
+3. v3 重启只核对表是否齐全，不重建、不重新播种。非空无版本库、缺少业务表或未知更高版本拒绝启动。运行时检查不等于完整结构审计。迁移失败回滚本次 DDL 和版本号。
 4. 回退时停止所有写入并封存现状，恢复迁移前备份到干净路径，使用匹配旧版本的程序打开，验证版本、行数据和完整性。新库中迁移后的会话不会出现在旧备份中。不要只改 user_version，也不要混用旧的 WAL 或 journal 文件。
 
-下面的命令只读取指定的源文件，目标目录必须新建。执行前设置 SOURCE 为演练用的 v1 文件路径，先停写。备份和演练文件应留在仓库外。
+下面的命令只读取指定的源文件，目标目录必须新建。执行前设置 SOURCE 为演练用的 v1 或 v2 文件路径，先停写。备份和演练文件应留在仓库外。
 
 ```bash
 python - "$SOURCE" <<'PY'
@@ -64,19 +66,23 @@ from pathlib import Path
 from return_agent import store
 
 src = Path(sys.argv[1]).resolve(strict=True)
-out = Path(tempfile.mkdtemp(prefix="r03-check-"))
+out = Path(tempfile.mkdtemp(prefix="r04a-check-"))
 with closing(sqlite3.connect(src.as_uri() + "?mode=ro", uri=True)) as original:
-    assert original.execute("PRAGMA user_version").fetchone()[0] == 1
+    version = original.execute("PRAGMA user_version").fetchone()[0]
+    assert version in (1, 2)
     for name in ("backup.db", "trial.db"):
         with closing(sqlite3.connect(out / name)) as copy:
             original.backup(copy)
 with closing(store.connect(out / "trial.db")) as db:
     def business():
         return [db.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall()
-                for t in ("order_lines", "return_requests", "confirmations")]
+                for t in tables]
+    tables = ["order_lines", "return_requests", "confirmations"]
+    if version == 2:
+        tables.extend(["chat_turns", "operations"])
     before = business()
     store.init_schema(db)
-    assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 3
     assert business() == before
     assert not db.execute("PRAGMA foreign_key_check").fetchall()
     assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -101,7 +107,7 @@ sequenceDiagram
         S->>A: B 独立 Agent 和只读业务连接
         A-->>S: 本轮消息与预览
         S->>D: C 短事务提交候选结果
-        D->>D: 条件更新版本、追加轮次、核验执行权并保存回执
+        D->>D: 复核执行权和方案，写预览、版本、轮次和回执
         D-->>S: COMMIT 或整体回滚
     end
     S-->>C: 响应或结构化错误
@@ -119,7 +125,7 @@ sequenceDiagram
 
 ### C · 提交与失败
 
-将本轮和回执序列化后再进入短事务。按会话、所属用户、原版本条件更新会话并插入轮次。最后按 session_id、op_key、attempt_id、processing 和 lease_until 大于当前时间条件更新回执。任一条件不符返回 409 LEASE_LOST，事务内前面的写入也回滚。阶段 C 只在全部检查通过时对外可见。模型失败、超时、存储异常或构建响应失败时，单独短事务只释放本 attempt 仍持有的 processing 行。清理也遇到存储故障时，租约过期后可接管。
+将本轮序列化后进入短事务。先核验版本和执行权，再用同一写连接比对订单快照并更新预览生命周期，构造最终回执。方案不符返回 409 PLAN_CHANGED。按会话、所属用户、原版本条件更新会话并插入轮次。最后按 session_id、op_key、attempt_id、processing 和 lease_until 大于当前时间条件更新回执。任一条件不符返回 409 LEASE_LOST，事务内前面的写入也回滚。阶段 C 只在全部检查通过时对外可见。模型失败、超时、存储异常或构建响应失败时，单独短事务只释放本 attempt 仍持有的 processing 行。清理也遇到存储故障时，租约过期后可接管。
 
 ## 操作状态机
 
@@ -144,6 +150,6 @@ stateDiagram-v2
 
 在 API 虚拟环境中执行 `python -m unittest tests.test_session_migration tests.test_persistence`，全套运行 `python -m unittest discover -s tests -t .`。测试使用真实临时文件、独立应用实例、事件、屏障和可调时钟。子进程分别验证登记后强制退出、提交后退出。故障触发器在回执更新时中断事务，验证版本及轮次回滚。
 
-本地另外先后启动两个 Uvicorn 进程共用一个临时文件。首次创建会话并预览，重启后 GET 与原键重放均恢复预览，版本为 1，轮次为 1，操作为 succeeded，完整性检查通过。HTTP 验证使用固定脚本模型。
+R03 验证时先后启动两个 Uvicorn 进程共用一个临时文件。首次创建会话并预览，重启后 GET 与原键重放均恢复预览，版本为 1，轮次为 1，操作为 succeeded，完整性检查通过。HTTP 验证使用固定脚本模型。
 
 当前只用于模拟身份和合成数据。对话、工具结果及回执以明文存放，暂无淘汰、上下文裁剪或多主机协调。仅恢复完整已提交轮次。没有正式预览消费、确认或取消接口。

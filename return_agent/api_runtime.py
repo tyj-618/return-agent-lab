@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from . import store
 from .agent import Agent
+from .context import ContextBudgetExceeded, ContextBuilder
 from .tool_schemas import TOOL_SCHEMAS
 from .trace import Tracer
 
@@ -21,13 +22,34 @@ class PreviewAgent(Agent):
     allowed_tools = READ_TOOLS
     tool_schemas = [deepcopy(t) for t in TOOL_SCHEMAS if t["function"]["name"] in READ_TOOLS]
 
-    def __init__(self, model, conn, owner, trace_id, wall_clock):
+    def __init__(self, model, conn, owner, trace_id, wall_clock, *,
+                 context_builder=None, context_observer=None):
         super().__init__(model, conn, owner, ApiTrace(trace_id), system_prompt=PROMPT)
+        self.context_builder = context_builder if context_builder is not None else ContextBuilder()
+        self.context_observer = context_observer
         self.wall_clock = wall_clock
         self.preview_at = None
         self.preview_product_name = None
         self.reason_code = None
         self._first_plans = {}
+
+    def _record_context(self, stats):
+        event = dict(stats, trace_id=self.tracer.run_id, step=self._step)
+        logging.getLogger(__name__).debug("context=%s", event)
+        if self.context_observer is not None:
+            try:
+                self.context_observer(event)
+            except Exception:
+                logging.getLogger(__name__).warning("Context observer failed trace=%s", self.tracer.run_id)
+
+    def _model_input(self):
+        try:
+            window = self.context_builder.build(self.messages, self._turn_start, self.tool_schemas)
+        except ContextBudgetExceeded as exc:
+            self._record_context(exc.stats)
+            raise
+        self._record_context(window.stats)
+        return window.messages, window.tools
 
     def _execute(self, call):
         result, clear = super()._execute(call)

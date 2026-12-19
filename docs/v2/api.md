@@ -1,4 +1,4 @@
-# R04-B · 本地退货 API
+# R05 · 本地退货 API
 
 本版本演示建会话、对话、生成预览、确认和取消。默认身份为模拟用户 U001，默认模型是离线脚本 DemoModel。脚本只识别下方示例句，其余普通输入返回使用提示。脚本读取查询结果，再请求现有预览工具校验。本地 HTTP 验证只检验服务链路。它没有真实模型回退路径，不能用来衡量自然语言理解能力。
 
@@ -16,6 +16,10 @@ python -m uvicorn return_agent.api:create_app --factory --host 127.0.0.1 --port 
 
 已有 uv 虚拟环境时可用 `uv pip install --python .venv/bin/python -r requirements-api.txt`。无需 .env 和 API Key。用浏览器打开 [Swagger UI](http://127.0.0.1:8000/docs)，选择接口后点击 Try it out。机器可读契约见 [OpenAPI JSON](http://127.0.0.1:8000/openapi.json)。服务只适合单进程本机演示，切勿暴露到公网。
 
+## HTTP 模型输入
+
+每次模型调用和重试都会重新选择完整历史后缀。默认估算输入上限为 6656，包含系统指令、工具定义和本轮全部消息。工厂支持注入 `context_builder` 和 `context_observer`。详见[预算配置与逐调用实验](context-budget.md)。窗口只影响模型输入，数据库仍保存完整历史。超限时停止本轮，不发布新预览、不推进版本。
+
 ## 预览兼容性
 
 SQLite 以 previews 为当前预览来源，原始方案哈希仅保存在内部。生成时间取工具成功时刻，30 分钟后到期。GET 可惰性标记到期，不改变版本。旧 v2 展示预览在迁移时失效，原回执保留，需用新键重新生成。发布前和写事务中都会核验订单快照。若失败，GET 仍可读取此前有效的预览。详见[预览生命周期](preview-lifecycle.md)。
@@ -32,7 +36,9 @@ flowchart TD
     D --> E{消息类型}
     E -->|文字确认| F[仅提示独立确认操作]
     E -->|普通消息| G[PreviewAgent 复用 Agent.run]
-    G <--> H[脚本或注入的模型]
+    G --> W[按完整轮次构建独立窗口]
+    W --> H[脚本或注入的模型]
+    H --> G
     G --> I[查询订单 / 查询规则 / 预览]
     I --> J[原有 validation / policy / store]
     J --> K[(SQLite 演示数据)]
@@ -128,6 +134,8 @@ curl -sS "$url/$action" -H 'Content-Type: application/json' -H 'Idempotency-Key:
 | 409 | LEASE_LOST | 本次执行权已失效，先查询最新会话 |
 | 409 | PLAN_CHANGED | 发布前或事务内订单行不可见、快照不一致，请重新预览 |
 | 422 | INVALID_REQUEST | 检查请求体和幂等键 |
+| 422 | CONTEXT_BUDGET_EXCEEDED | 本轮必要内容超过预算，检查输入、工具结果大小或服务配置，retryable=false |
+| 500 | CONTEXT_PROTOCOL_ERROR | 消息顺序或工具调用与结果关联异常，检查历史和模型适配器，retryable=false |
 | 503 | AGENT_UNAVAILABLE / STORE_UNAVAILABLE | 模型失败、循环未正常结束或存储不可用，稍后重试 |
 | 504 | MODEL_TIMEOUT | Agent 超时或客户端抛出 TimeoutError，稍后重试 |
 

@@ -100,13 +100,14 @@ def failure(status, code, message, trace_id):
 
 
 def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=None,
-               connect=None, db_path=DEFAULT_DB):
+               connect=None, db_path=DEFAULT_DB, context_builder=None, context_observer=None):
     if sessions is None:
         sessions = SQLiteSessions(db_path, clock=clock, seed_new=True)
     if connect is None:
         connect = sessions.connect if isinstance(sessions, SQLiteSessions) else demo_connection
-    app = FastAPI(title="Return Agent · Local Demo", version="R04-B")
-    service = SessionService(model=model, sessions=sessions, clock=clock, connect=connect)
+    app = FastAPI(title="Return Agent · Local Demo", version="R05")
+    service = SessionService(model=model, sessions=sessions, clock=clock, connect=connect,
+                             context_builder=context_builder, context_observer=context_observer)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError):
@@ -129,7 +130,7 @@ def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=Non
         return CurrentSession.model_validate(service.read(session_id, owner))
 
     @app.post("/v1/sessions/{session_id}/messages",
-              responses={s: {"model": Error} for s in (404, 409, 422, 503, 504)})
+              responses={s: {"model": Error} for s in (404, 409, 422, 500, 503, 504)})
     def message(session_id: str, body: Message, request: Request,
                 key: Annotated[str, Header(alias="Idempotency-Key", pattern=r"\S")],
                 owner: str = Depends(identity)) -> MessageResult:

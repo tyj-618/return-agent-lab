@@ -1,0 +1,331 @@
+{
+  "estimator": "utf8-json-div3-v1",
+  "input_budget": 6656,
+  "context_limit": 8192,
+  "reserved_output_tokens": 1024,
+  "safety_margin": 512,
+  "scenarios": [
+    {
+      "name": "normal",
+      "history_turns": 1,
+      "full_calls": 3,
+      "selected_calls": 3,
+      "full_total": 5543,
+      "selected_total": 5543,
+      "full_max": 2164,
+      "selected_max": 2164,
+      "full_over_budget_calls": 0,
+      "overflow_count": 0,
+      "reduction_pct": 0.0,
+      "protocol_violations": 0,
+      "calls": [
+        {
+          "step": 1,
+          "full": 1421,
+          "selected": 1421,
+          "reduction_pct": 0.0,
+          "required": 605,
+          "status": "sent",
+          "kept": 1,
+          "dropped": 0
+        },
+        {
+          "step": 2,
+          "full": 1958,
+          "selected": 1958,
+          "reduction_pct": 0.0,
+          "required": 1142,
+          "status": "sent",
+          "kept": 1,
+          "dropped": 0
+        },
+        {
+          "step": 3,
+          "full": 2164,
+          "selected": 2164,
+          "reduction_pct": 0.0,
+          "required": 1348,
+          "status": "sent",
+          "kept": 1,
+          "dropped": 0
+        }
+      ]
+    },
+    {
+      "name": "normal",
+      "history_turns": 5,
+      "full_calls": 3,
+      "selected_calls": 3,
+      "full_total": 15335,
+      "selected_total": 15335,
+      "full_max": 5428,
+      "selected_max": 5428,
+      "full_over_budget_calls": 0,
+      "overflow_count": 0,
+      "reduction_pct": 0.0,
+      "protocol_violations": 0,
+      "calls": [
+        {
+          "step": 1,
+          "full": 4685,
+          "selected": 4685,
+          "reduction_pct": 0.0,
+          "required": 605,
+          "status": "sent",
+          "kept": 5,
+          "dropped": 0
+        },
+        {
+          "step": 2,
+          "full": 5222,
+          "selected": 5222,
+          "reduction_pct": 0.0,
+          "required": 1142,
+          "status": "sent",
+          "kept": 5,
+          "dropped": 0
+        },
+        {
+          "step": 3,
+          "full": 5428,
+          "selected": 5428,
+          "reduction_pct": 0.0,
+          "required": 1348,
+          "status": "sent",
+          "kept": 5,
+          "dropped": 0
+        }
+      ]
+    },
+    {
+      "name": "normal",
+      "history_turns": 10,
+      "full_calls": 3,
+      "selected_calls": 3,
+      "full_total": 27584,
+      "selected_total": 18608,
+      "full_max": 9511,
+      "selected_max": 6320,
+      "full_over_budget_calls": 3,
+      "overflow_count": 0,
+      "reduction_pct": 32.54,
+      "protocol_violations": 0,
+      "calls": [
+        {
+          "step": 1,
+          "full": 8768,
+          "selected": 6320,
+          "reduction_pct": 27.92,
+          "required": 605,
+          "status": "sent",
+          "kept": 7,
+          "dropped": 3
+        },
+        {
+          "step": 2,
+          "full": 9305,
+          "selected": 6041,
+          "reduction_pct": 35.08,
+          "required": 1142,
+          "status": "sent",
+          "kept": 6,
+          "dropped": 4
+        },
+        {
+          "step": 3,
+          "full": 9511,
+          "selected": 6247,
+          "reduction_pct": 34.32,
+          "required": 1348,
+          "status": "sent",
+          "kept": 6,
+          "dropped": 4
+        }
+      ]
+    },
+    {
+      "name": "normal",
+      "history_turns": 20,
+      "full_calls": 3,
+      "selected_calls": 3,
+      "full_total": 52154,
+      "selected_total": 18656,
+      "full_max": 17701,
+      "selected_max": 6338,
+      "full_over_budget_calls": 3,
+      "overflow_count": 0,
+      "reduction_pct": 64.23,
+      "protocol_violations": 0,
+      "calls": [
+        {
+          "step": 1,
+          "full": 16958,
+          "selected": 6338,
+          "reduction_pct": 62.63,
+          "required": 605,
+          "status": "sent",
+          "kept": 7,
+          "dropped": 13
+        },
+        {
+          "step": 2,
+          "full": 17495,
+          "selected": 6056,
+          "reduction_pct": 65.38,
+          "required": 1142,
+          "status": "sent",
+          "kept": 6,
+          "dropped": 14
+        },
+        {
+          "step": 3,
+          "full": 17701,
+          "selected": 6262,
+          "reduction_pct": 64.62,
+          "required": 1348,
+          "status": "sent",
+          "kept": 6,
+          "dropped": 14
+        }
+      ]
+    },
+    {
+      "name": "normal",
+      "history_turns": 50,
+      "full_calls": 3,
+      "selected_calls": 3,
+      "full_total": 125864,
+      "selected_total": 18656,
+      "full_max": 42271,
+      "selected_max": 6338,
+      "full_over_budget_calls": 3,
+      "overflow_count": 0,
+      "reduction_pct": 85.18,
+      "protocol_violations": 0,
+      "calls": [
+        {
+          "step": 1,
+          "full": 41528,
+          "selected": 6338,
+          "reduction_pct": 84.74,
+          "required": 605,
+          "status": "sent",
+          "kept": 7,
+          "dropped": 43
+        },
+        {
+          "step": 2,
+          "full": 42065,
+          "selected": 6056,
+          "reduction_pct": 85.6,
+          "required": 1142,
+          "status": "sent",
+          "kept": 6,
+          "dropped": 44
+        },
+        {
+          "step": 3,
+          "full": 42271,
+          "selected": 6262,
+          "reduction_pct": 85.19,
+          "required": 1348,
+          "status": "sent",
+          "kept": 6,
+          "dropped": 44
+        }
+      ]
+    },
+    {
+      "name": "large_query",
+      "history_turns": 20,
+      "full_calls": 3,
+      "selected_calls": 3,
+      "full_total": 58946,
+      "selected_total": 18896,
+      "full_max": 21097,
+      "selected_max": 6382,
+      "full_over_budget_calls": 3,
+      "overflow_count": 0,
+      "reduction_pct": 67.94,
+      "protocol_violations": 0,
+      "calls": [
+        {
+          "step": 1,
+          "full": 16958,
+          "selected": 6338,
+          "reduction_pct": 62.63,
+          "required": 605,
+          "status": "sent",
+          "kept": 7,
+          "dropped": 13
+        },
+        {
+          "step": 2,
+          "full": 20891,
+          "selected": 6176,
+          "reduction_pct": 70.44,
+          "required": 4538,
+          "status": "sent",
+          "kept": 2,
+          "dropped": 18
+        },
+        {
+          "step": 3,
+          "full": 21097,
+          "selected": 6382,
+          "reduction_pct": 69.75,
+          "required": 4744,
+          "status": "sent",
+          "kept": 2,
+          "dropped": 18
+        }
+      ]
+    },
+    {
+      "name": "overflow",
+      "history_turns": 20,
+      "full_calls": 3,
+      "selected_calls": 1,
+      "full_total": 72146,
+      "selected_total": 6338,
+      "full_max": 27697,
+      "selected_max": 6338,
+      "full_over_budget_calls": 3,
+      "overflow_count": 1,
+      "reduction_pct": null,
+      "protocol_violations": 0,
+      "calls": [
+        {
+          "step": 1,
+          "full": 16958,
+          "selected": 6338,
+          "reduction_pct": 62.63,
+          "required": 605,
+          "status": "sent",
+          "kept": 7,
+          "dropped": 13
+        },
+        {
+          "step": 2,
+          "full": 27491,
+          "selected": null,
+          "reduction_pct": null,
+          "required": 11138,
+          "status": "overflow",
+          "kept": null,
+          "dropped": null
+        },
+        {
+          "step": 3,
+          "full": 27697,
+          "selected": null,
+          "reduction_pct": null,
+          "required": 11344,
+          "status": "not_attempted",
+          "kept": null,
+          "dropped": null
+        }
+      ]
+    }
+  ]
+}

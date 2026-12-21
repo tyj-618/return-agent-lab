@@ -1,10 +1,12 @@
 """Orchestrate turns without holding a SQLite write transaction during inference."""
+import asyncio
 import logging
 import sqlite3
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timezone
+from functools import partial
 
 from . import store, tools
 from .api_runtime import DemoModel, PreviewAgent
@@ -63,12 +65,23 @@ class SessionService:
                                trace_id=result["trace_id"])
         return result
 
-    def message(self, sid, owner, key, text, version, trace_id):
+    def message(self, sid, owner, key, text, version, trace_id, *, control=None):
         op = Attempt.message(sid, owner, key, text, version, trace_id)
-        acquired = self.sessions.acquire(op)
+        if control:
+            control.cleanup = partial(self.sessions.fail, op)
+            op = replace(op, control=control)
+            control.check()
+        try:
+            acquired = self.sessions.acquire(op)
+        except asyncio.CancelledError:
+            # A synchronous wrapper can raise after registration has committed.
+            self._release(op)
+            raise
         if isinstance(acquired, dict):
             return acquired
         try:
+            if control:
+                control.check()
             candidate = replace(acquired, version=version + 1, state="idle", request_id=None)
             reason = None
             snapshot = None
@@ -80,32 +93,39 @@ class SessionService:
             else:
                 history = self.sessions.load_history(op)
                 candidate.reply, turn, snapshot, reason = self._run(
-                    owner, history, text, trace_id
+                    owner, history, text, trace_id, control
                 )
                 candidate.preview = snapshot.public() if snapshot else None
             response = dict(self._view(candidate), trace_id=trace_id, reason_code=reason)
+            if control:
+                control.check()
             return self.sessions.commit(op, turn, response, snapshot=snapshot, keep_preview=keep_preview)
-        except Exception:
-            try:
-                self.sessions.fail(op)
-            except ServiceError:
-                # A storage outage can also prevent cleanup. The lease bounds recovery.
-                logging.getLogger(__name__).warning("Release failed: trace=%s", trace_id)
+        except (Exception, asyncio.CancelledError):
+            self._release(op)
             raise
 
-    def _run(self, owner, history, text, trace_id):
+    def _release(self, op):
+        try:
+            self.sessions.fail(op)
+        except ServiceError:
+            # A storage outage can also prevent cleanup. The lease bounds recovery.
+            logging.getLogger(__name__).warning("Release failed: trace=%s", op.trace_id)
+
+    def _run(self, owner, history, text, trace_id, control=None):
+        if control:
+            control.check()
         try:
             with closing(self.connect()) as conn:
                 conn.execute("PRAGMA query_only = ON")
                 agent = PreviewAgent(self.model, conn, owner, trace_id, self.clock,
                                      context_builder=self.context_builder,
-                                     context_observer=self.context_observer)
+                                     context_observer=self.context_observer, control=control)
                 # Agent appends messages. Publish this turn only after a final answer.
                 agent.messages.extend(history)
                 start = len(agent.messages)
                 try:
                     result = agent.run(text)
-                except (store.StoreError, sqlite3.Error):
+                except (ServiceError, store.StoreError, sqlite3.Error):
                     raise
                 except ContextBudgetExceeded as exc:
                     raise ServiceError(422, "CONTEXT_BUDGET_EXCEEDED", "本轮必要内容超出上下文预算") from exc

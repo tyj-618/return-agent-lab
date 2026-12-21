@@ -1,0 +1,1306 @@
+{
+  "environment": {
+    "python": "3.14.7",
+    "os": "Darwin",
+    "machine": "arm64",
+    "fastapi": "0.168.0",
+    "httpx": "0.28.1",
+    "sqlite": "3.53.1",
+    "transport": "ASGITransport",
+    "model": "event-gated echo",
+    "real_llm": false
+  },
+  "sha256": {
+    "eval/execution_eval.py": "cb9f252fcfe8e94dd390a06a87c9526b73cfa16d20edcd0cbc63d050696b8279",
+    "eval/reliability/scenarios.py": "db4a66b087878676bbfeb54b6acbd046ec9cc7a1094dbf3632daf581eff5a9b1",
+    "return_agent/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "return_agent/agent.py": "2a5665ce98ad220f45d0c2e1eb677ae8a4145a92650bdc1ca37343a86aaac14d",
+    "return_agent/api.py": "d128ab32da9e7f4df997e931e33d818571a45d739182e81356a93a726b09053c",
+    "return_agent/api_runtime.py": "872768ea48959556e474fc6de097272f2c3b6affc51f810b4613a9bed19eec91",
+    "return_agent/cli.py": "6fe752facee882e19c2219296aae86ad26e5792f43036b666749f39db01da56c",
+    "return_agent/config.py": "dfe7b876bf619853a2c75c84d717a30aba122472185009b78d068796175bb5d2",
+    "return_agent/context.py": "12c465f9e106c32b701748692f16322f93ce97f4ef2d25da345b030d8e9d3c43",
+    "return_agent/execution.py": "59504b5cdd1e629293ac11d1362270c16755736a240eace66525337f49ca5ade",
+    "return_agent/llm.py": "9e90aa9d69154b06fdac3119c8befc77b720f480a9715515009953686e4372e3",
+    "return_agent/policy.py": "8efe5bbc9409d2323118fd2cf657c9bd052eeff75d7e94fc64de11c24e2b7dfc",
+    "return_agent/service.py": "1865524be7d95891337fb8a7c4bf654e0630417782f57518a09ea9d0b2d41b26",
+    "return_agent/session.py": "6eaf7411521c6c3acb8fdd0c809d5beb3d320c4f1a95390c385353a94a8cbc13",
+    "return_agent/session_store.py": "692b4ff7892a666f06427d5fb046230d730cf243652792bc318b512308c455be",
+    "return_agent/store.py": "8f1c18b86c87cd9869417f0aaefda78a10d27243ee4e105174da85b2f43f9725",
+    "return_agent/tool_schemas.py": "4ac449b27b2787885b6fde6888f69f8c46d7bca7aad247722815fc473cb189fa",
+    "return_agent/tools.py": "b05987d2ea7858b65d5ac28282abc15031d980c134296effb4f3192cdff10faf",
+    "return_agent/trace.py": "a14e2e743bf54c6cc9ee593d75e55675120938bee2490115fbb0ae6259c6c2e4",
+    "return_agent/validation.py": "e978d5fc9811bc2dd0ccebb281a9176812526f7e4b41904e76671c9d849203e8"
+  },
+  "runs": [
+    {
+      "case": "capacity",
+      "requests": 20,
+      "config": {
+        "max_workers": 1,
+        "max_queue_size": 4,
+        "queue_timeout_seconds": 5,
+        "total_timeout_seconds": 60,
+        "llm_call_timeout_seconds": 30
+      },
+      "model_peak": 1,
+      "worker_peak": 1,
+      "queue_peak": 4,
+      "success": 5,
+      "conflicts": 0,
+      "rejected": 15,
+      "queue_timeouts": 0,
+      "execution_timeouts": 0,
+      "cancelled": 0,
+      "late_discarded": 0,
+      "unexpected": 0,
+      "health": 200,
+      "consistent": true,
+      "timings": {
+        "AGENT_BUSY": {
+          "queue_wait_ms": {
+            "p50": 0.002,
+            "p95": 0.005,
+            "p99": 0.005
+          },
+          "total_duration_ms": {
+            "p50": 0.002,
+            "p95": 0.005,
+            "p99": 0.005
+          }
+        },
+        "success": {
+          "queue_wait_ms": {
+            "p50": 4.307,
+            "p95": 6.688,
+            "p99": 6.688
+          },
+          "total_duration_ms": {
+            "p50": 5.565,
+            "p95": 8.057,
+            "p99": 8.057
+          }
+        }
+      },
+      "samples": [
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.004874993464909494,
+          "total_duration_ms": 0.004874993464909494,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.003125009243376553,
+          "total_duration_ms": 0.003125009243376553,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.002040993422269821,
+          "total_duration_ms": 0.002040993422269821,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0017499987734481692,
+          "total_duration_ms": 0.0017499987734481692,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0018329883459955454,
+          "total_duration_ms": 0.0018329883459955454,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0015839905245229602,
+          "total_duration_ms": 0.0015839905245229602,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0015839905245229602,
+          "total_duration_ms": 0.0015839905245229602,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0015420082490891218,
+          "total_duration_ms": 0.0015420082490891218,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.001500011421740055,
+          "total_duration_ms": 0.001500011421740055,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0013749959180131555,
+          "total_duration_ms": 0.0013749959180131555,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0013749959180131555,
+          "total_duration_ms": 0.0013749959180131555,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0017499987734481692,
+          "total_duration_ms": 0.0017499987734481692,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0015830009942874312,
+          "total_duration_ms": 0.0015830009942874312,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0015410041669383645,
+          "total_duration_ms": 0.0015410041669383645,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0034159893402829766,
+          "total_duration_ms": 0.0034159893402829766,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.004416011506691575,
+          "total_duration_ms": 3.0312910093925893,
+          "worker_execution_ms": 1.8747499998426065,
+          "model_duration_ms": 0.38425000093411654
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 2.9631670040544122,
+          "total_duration_ms": 4.354167002020404,
+          "worker_execution_ms": 1.2197500036563724,
+          "model_duration_ms": 0.0029999937396496534
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 4.307082999730483,
+          "total_duration_ms": 5.564916995353997,
+          "worker_execution_ms": 1.121042005252093,
+          "model_duration_ms": 0.0019160070223733783
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 5.52195799537003,
+          "total_duration_ms": 6.7258749913889915,
+          "worker_execution_ms": 1.0662920103641227,
+          "model_duration_ms": 0.0022909953258931637
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 6.687917004455812,
+          "total_duration_ms": 8.057250001002103,
+          "worker_execution_ms": 1.2363330024527386,
+          "model_duration_ms": 0.0019579892978072166
+        }
+      ],
+      "workers": [
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.004416011506691575,
+          "total_duration_ms": 3.0022080027265474,
+          "worker_execution_ms": 1.8747499998426065,
+          "model_duration_ms": 0.38425000093411654
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 2.9631670040544122,
+          "total_duration_ms": 4.331750009441748,
+          "worker_execution_ms": 1.2197500036563724,
+          "model_duration_ms": 0.0029999937396496534
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 4.307082999730483,
+          "total_duration_ms": 5.543624996789731,
+          "worker_execution_ms": 1.121042005252093,
+          "model_duration_ms": 0.0019160070223733783
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 5.52195799537003,
+          "total_duration_ms": 6.7050829966319725,
+          "worker_execution_ms": 1.0662920103641227,
+          "model_duration_ms": 0.0022909953258931637
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 6.687917004455812,
+          "total_duration_ms": 8.040792003157549,
+          "worker_execution_ms": 1.2363330024527386,
+          "model_duration_ms": 0.0019579892978072166
+        }
+      ]
+    },
+    {
+      "case": "capacity",
+      "requests": 20,
+      "config": {
+        "max_workers": 2,
+        "max_queue_size": 4,
+        "queue_timeout_seconds": 5,
+        "total_timeout_seconds": 60,
+        "llm_call_timeout_seconds": 30
+      },
+      "model_peak": 2,
+      "worker_peak": 2,
+      "queue_peak": 4,
+      "success": 6,
+      "conflicts": 0,
+      "rejected": 14,
+      "queue_timeouts": 0,
+      "execution_timeouts": 0,
+      "cancelled": 0,
+      "late_discarded": 0,
+      "unexpected": 0,
+      "health": 200,
+      "consistent": true,
+      "timings": {
+        "AGENT_BUSY": {
+          "queue_wait_ms": {
+            "p50": 0.002,
+            "p95": 0.003,
+            "p99": 0.003
+          },
+          "total_duration_ms": {
+            "p50": 0.002,
+            "p95": 0.003,
+            "p99": 0.003
+          }
+        },
+        "success": {
+          "queue_wait_ms": {
+            "p50": 4.617,
+            "p95": 8.732,
+            "p99": 8.732
+          },
+          "total_duration_ms": {
+            "p50": 7.444,
+            "p95": 16.733,
+            "p99": 16.733
+          }
+        }
+      },
+      "samples": [
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0025839981390163302,
+          "total_duration_ms": 0.0025839981390163302,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0023750035325065255,
+          "total_duration_ms": 0.0023750035325065255,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0018749997252598405,
+          "total_duration_ms": 0.0018749997252598405,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0016669946489855647,
+          "total_duration_ms": 0.0016669946489855647,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0016669946489855647,
+          "total_duration_ms": 0.0016669946489855647,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0032080133678391576,
+          "total_duration_ms": 0.0032080133678391576,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.002291009877808392,
+          "total_duration_ms": 0.002291009877808392,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0018749997252598405,
+          "total_duration_ms": 0.0018749997252598405,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0016660051187500358,
+          "total_duration_ms": 0.0016660051187500358,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0017089914763346314,
+          "total_duration_ms": 0.0017089914763346314,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0016659905668348074,
+          "total_duration_ms": 0.0016659905668348074,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.001958993379957974,
+          "total_duration_ms": 0.001958993379957974,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.001624997821636498,
+          "total_duration_ms": 0.001624997821636498,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0016660051187500358,
+          "total_duration_ms": 0.0016660051187500358,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0010420044418424368,
+          "total_duration_ms": 4.66029200470075,
+          "worker_execution_ms": 4.00416599586606,
+          "model_duration_ms": 0.4042090004077181
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 4.616582999005914,
+          "total_duration_ms": 6.150457993499003,
+          "worker_execution_ms": 1.3671250053448603,
+          "model_duration_ms": 0.0012500095181167126
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 6.111290989792906,
+          "total_duration_ms": 7.444499991834164,
+          "worker_execution_ms": 1.1853329924633726,
+          "model_duration_ms": 0.0011669908417388797
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 7.40837499324698,
+          "total_duration_ms": 8.768708998104557,
+          "worker_execution_ms": 1.2126659858040512,
+          "model_duration_ms": 0.0012079981388524175
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 8.731750000151806,
+          "total_duration_ms": 9.9845000077039,
+          "worker_execution_ms": 1.1009170120814815,
+          "model_duration_ms": 0.001124994014389813
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0020000006770715117,
+          "total_duration_ms": 16.7327499948442,
+          "worker_execution_ms": 16.11429099284578,
+          "model_duration_ms": 1.9553340098354965
+        }
+      ],
+      "workers": [
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0010420044418424368,
+          "total_duration_ms": 4.637374993762933,
+          "worker_execution_ms": 4.00416599586606,
+          "model_duration_ms": 0.4042090004077181
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 4.616582999005914,
+          "total_duration_ms": 6.129041998065077,
+          "worker_execution_ms": 1.3671250053448603,
+          "model_duration_ms": 0.0012500095181167126
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 6.111290989792906,
+          "total_duration_ms": 7.423040995490737,
+          "worker_execution_ms": 1.1853329924633726,
+          "model_duration_ms": 0.0011669908417388797
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 7.40837499324698,
+          "total_duration_ms": 8.745166996959597,
+          "worker_execution_ms": 1.2126659858040512,
+          "model_duration_ms": 0.0012079981388524175
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 8.731750000151806,
+          "total_duration_ms": 9.969292004825547,
+          "worker_execution_ms": 1.1009170120814815,
+          "model_duration_ms": 0.001124994014389813
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0020000006770715117,
+          "total_duration_ms": 16.716041005565785,
+          "worker_execution_ms": 16.11429099284578,
+          "model_duration_ms": 1.9553340098354965
+        }
+      ]
+    },
+    {
+      "case": "capacity",
+      "requests": 20,
+      "config": {
+        "max_workers": 4,
+        "max_queue_size": 4,
+        "queue_timeout_seconds": 5,
+        "total_timeout_seconds": 60,
+        "llm_call_timeout_seconds": 30
+      },
+      "model_peak": 4,
+      "worker_peak": 4,
+      "queue_peak": 4,
+      "success": 8,
+      "conflicts": 0,
+      "rejected": 12,
+      "queue_timeouts": 0,
+      "execution_timeouts": 0,
+      "cancelled": 0,
+      "late_discarded": 0,
+      "unexpected": 0,
+      "health": 200,
+      "consistent": true,
+      "timings": {
+        "AGENT_BUSY": {
+          "queue_wait_ms": {
+            "p50": 0.002,
+            "p95": 0.003,
+            "p99": 0.003
+          },
+          "total_duration_ms": {
+            "p50": 0.002,
+            "p95": 0.003,
+            "p99": 0.003
+          }
+        },
+        "success": {
+          "queue_wait_ms": {
+            "p50": 0.002,
+            "p95": 19.33,
+            "p99": 19.33
+          },
+          "total_duration_ms": {
+            "p50": 19.364,
+            "p95": 65.105,
+            "p99": 65.105
+          }
+        }
+      },
+      "samples": [
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0023330067051574588,
+          "total_duration_ms": 0.0023330067051574588,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0020419975044205785,
+          "total_duration_ms": 0.0020419975044205785,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.001624997821636498,
+          "total_duration_ms": 0.001624997821636498,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0015830009942874312,
+          "total_duration_ms": 0.0015830009942874312,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0015840050764381886,
+          "total_duration_ms": 0.0015840050764381886,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.001624997821636498,
+          "total_duration_ms": 0.001624997821636498,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.001500011421740055,
+          "total_duration_ms": 0.001500011421740055,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0015840050764381886,
+          "total_duration_ms": 0.0015840050764381886,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0014590041246265173,
+          "total_duration_ms": 0.0014590041246265173,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.001624997821636498,
+          "total_duration_ms": 0.001624997821636498,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0026249908842146397,
+          "total_duration_ms": 0.0026249908842146397,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0018329883459955454,
+          "total_duration_ms": 0.0018329883459955454,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0005839974619448185,
+          "total_duration_ms": 15.242417008266784,
+          "worker_execution_ms": 14.28383300662972,
+          "model_duration_ms": 11.092875007307157
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 15.189041994744912,
+          "total_duration_ms": 16.68208399496507,
+          "worker_execution_ms": 1.3159160007489845,
+          "model_duration_ms": 0.0014160032151266932
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 16.644749994156882,
+          "total_duration_ms": 18.036791996564716,
+          "worker_execution_ms": 1.2182920036138967,
+          "model_duration_ms": 0.0012080126907676458
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 18.00274998822715,
+          "total_duration_ms": 19.364457999472506,
+          "worker_execution_ms": 1.2084589980076998,
+          "model_duration_ms": 0.0012079981388524175
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 19.330499999341555,
+          "total_duration_ms": 20.625959004973993,
+          "worker_execution_ms": 1.1474170023575425,
+          "model_duration_ms": 0.0011669908417388797
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0016660051187500358,
+          "total_duration_ms": 27.429500012658536,
+          "worker_execution_ms": 26.555207994533703,
+          "model_duration_ms": 8.041291002882645
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0005419860826805234,
+          "total_duration_ms": 42.443667000043206,
+          "worker_execution_ms": 41.47645800549071,
+          "model_duration_ms": 0.43979201291222125
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0008750066626816988,
+          "total_duration_ms": 65.10491600784007,
+          "worker_execution_ms": 64.17658299324103,
+          "model_duration_ms": 12.595000007422641
+        }
+      ],
+      "workers": [
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0005839974619448185,
+          "total_duration_ms": 15.218041997286491,
+          "worker_execution_ms": 14.28383300662972,
+          "model_duration_ms": 11.092875007307157
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 15.189041994744912,
+          "total_duration_ms": 16.65754200075753,
+          "worker_execution_ms": 1.3159160007489845,
+          "model_duration_ms": 0.0014160032151266932
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 16.644749994156882,
+          "total_duration_ms": 18.014999994193204,
+          "worker_execution_ms": 1.2182920036138967,
+          "model_duration_ms": 0.0012080126907676458
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 18.00274998822715,
+          "total_duration_ms": 19.341624996741302,
+          "worker_execution_ms": 1.2084589980076998,
+          "model_duration_ms": 0.0012079981388524175
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 19.330499999341555,
+          "total_duration_ms": 20.610334002412856,
+          "worker_execution_ms": 1.1474170023575425,
+          "model_duration_ms": 0.0011669908417388797
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0016660051187500358,
+          "total_duration_ms": 27.412541006924585,
+          "worker_execution_ms": 26.555207994533703,
+          "model_duration_ms": 8.041291002882645
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0005419860826805234,
+          "total_duration_ms": 42.426708998391405,
+          "worker_execution_ms": 41.47645800549071,
+          "model_duration_ms": 0.43979201291222125
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0008750066626816988,
+          "total_duration_ms": 65.08579100773204,
+          "worker_execution_ms": 64.17658299324103,
+          "model_duration_ms": 12.595000007422641
+        }
+      ]
+    },
+    {
+      "case": "capacity",
+      "requests": 20,
+      "config": {
+        "max_workers": 8,
+        "max_queue_size": 4,
+        "queue_timeout_seconds": 5,
+        "total_timeout_seconds": 60,
+        "llm_call_timeout_seconds": 30
+      },
+      "model_peak": 8,
+      "worker_peak": 8,
+      "queue_peak": 4,
+      "success": 12,
+      "conflicts": 0,
+      "rejected": 8,
+      "queue_timeouts": 0,
+      "execution_timeouts": 0,
+      "cancelled": 0,
+      "late_discarded": 0,
+      "unexpected": 0,
+      "health": 200,
+      "consistent": true,
+      "timings": {
+        "AGENT_BUSY": {
+          "queue_wait_ms": {
+            "p50": 0.002,
+            "p95": 0.004,
+            "p99": 0.004
+          },
+          "total_duration_ms": {
+            "p50": 0.002,
+            "p95": 0.004,
+            "p99": 0.004
+          }
+        },
+        "success": {
+          "queue_wait_ms": {
+            "p50": 0.001,
+            "p95": 126.919,
+            "p99": 126.919
+          },
+          "total_duration_ms": {
+            "p50": 132.135,
+            "p95": 200.906,
+            "p99": 200.906
+          }
+        }
+      },
+      "samples": [
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0020410079741850495,
+          "total_duration_ms": 0.0020410079741850495,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.00191599247045815,
+          "total_duration_ms": 0.00191599247045815,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0019169965526089072,
+          "total_duration_ms": 0.0019169965526089072,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.001791995600797236,
+          "total_duration_ms": 0.001791995600797236,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.003708992153406143,
+          "total_duration_ms": 0.003708992153406143,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0024999899324029684,
+          "total_duration_ms": 0.0024999899324029684,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0019169965526089072,
+          "total_duration_ms": 0.0019169965526089072,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "AGENT_BUSY",
+          "queue_wait_ms": 0.0017499987734481692,
+          "total_duration_ms": 0.0017499987734481692,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.001291991793550551,
+          "total_duration_ms": 121.38104200130329,
+          "worker_execution_ms": 121.20041699381545,
+          "model_duration_ms": 114.80754199146759
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 121.09904098906554,
+          "total_duration_ms": 123.69191598554607,
+          "worker_execution_ms": 2.3143330035964027,
+          "model_duration_ms": 0.002291999408043921
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0017080019460991025,
+          "total_duration_ms": 125.30187499942258,
+          "worker_execution_ms": 124.98537499050144,
+          "model_duration_ms": 116.15604099642951
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 124.65550001070369,
+          "total_duration_ms": 126.96462500025518,
+          "worker_execution_ms": 2.062084007775411,
+          "model_duration_ms": 0.0022500025806948543
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 126.91937500494532,
+          "total_duration_ms": 129.09995899826754,
+          "worker_execution_ms": 1.9520839996403083,
+          "model_duration_ms": 0.002291009877808392
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.00100000761449337,
+          "total_duration_ms": 132.13479099795222,
+          "worker_execution_ms": 131.1665829998674,
+          "model_duration_ms": 36.45341699302662
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0006250047590583563,
+          "total_duration_ms": 132.8544160060119,
+          "worker_execution_ms": 131.8163339892635,
+          "model_duration_ms": 0.799749992438592
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 123.6435419996269,
+          "total_duration_ms": 138.01512500504032,
+          "worker_execution_ms": 14.116124992142431,
+          "model_duration_ms": 0.002040993422269821
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0005829933797940612,
+          "total_duration_ms": 147.15720800450072,
+          "worker_execution_ms": 146.07712499855552,
+          "model_duration_ms": 110.24391600221861
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0004579924279823899,
+          "total_duration_ms": 147.90024999820162,
+          "worker_execution_ms": 146.64966599957552,
+          "model_duration_ms": 104.44700000516605
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.000667001586407423,
+          "total_duration_ms": 170.6004580046283,
+          "worker_execution_ms": 169.57870799524244,
+          "model_duration_ms": 89.19470800901763
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0005419860826805234,
+          "total_duration_ms": 200.90562499535736,
+          "worker_execution_ms": 199.74454199837055,
+          "model_duration_ms": 66.75904199073557
+        }
+      ],
+      "workers": [
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.001291991793550551,
+          "total_duration_ms": 121.34045899438206,
+          "worker_execution_ms": 121.20041699381545,
+          "model_duration_ms": 114.80754199146759
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 121.09904098906554,
+          "total_duration_ms": 123.6569999891799,
+          "worker_execution_ms": 2.3143330035964027,
+          "model_duration_ms": 0.002291999408043921
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0017080019460991025,
+          "total_duration_ms": 125.25641600950621,
+          "worker_execution_ms": 124.98537499050144,
+          "model_duration_ms": 116.15604099642951
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 124.65550001070369,
+          "total_duration_ms": 126.93229100841563,
+          "worker_execution_ms": 2.062084007775411,
+          "model_duration_ms": 0.0022500025806948543
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 126.91937500494532,
+          "total_duration_ms": 129.0807500045048,
+          "worker_execution_ms": 1.9520839996403083,
+          "model_duration_ms": 0.002291009877808392
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.00100000761449337,
+          "total_duration_ms": 132.10429099854082,
+          "worker_execution_ms": 131.1665829998674,
+          "model_duration_ms": 36.45341699302662
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0006250047590583563,
+          "total_duration_ms": 132.8352080017794,
+          "worker_execution_ms": 131.8163339892635,
+          "model_duration_ms": 0.799749992438592
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 123.6435419996269,
+          "total_duration_ms": 137.9957079916494,
+          "worker_execution_ms": 14.116124992142431,
+          "model_duration_ms": 0.002040993422269821
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0005829933797940612,
+          "total_duration_ms": 147.13745799963363,
+          "worker_execution_ms": 146.07712499855552,
+          "model_duration_ms": 110.24391600221861
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0004579924279823899,
+          "total_duration_ms": 147.88170799147338,
+          "worker_execution_ms": 146.64966599957552,
+          "model_duration_ms": 104.44700000516605
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.000667001586407423,
+          "total_duration_ms": 170.5767920066137,
+          "worker_execution_ms": 169.57870799524244,
+          "model_duration_ms": 89.19470800901763
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0005419860826805234,
+          "total_duration_ms": 200.8797919988865,
+          "worker_execution_ms": 199.74454199837055,
+          "model_duration_ms": 66.75904199073557
+        }
+      ]
+    },
+    {
+      "case": "same_session",
+      "requests": 2,
+      "config": {
+        "max_workers": 2,
+        "max_queue_size": 0,
+        "queue_timeout_seconds": 5,
+        "total_timeout_seconds": 60,
+        "llm_call_timeout_seconds": 30
+      },
+      "model_peak": 1,
+      "worker_peak": 2,
+      "queue_peak": 0,
+      "success": 1,
+      "conflicts": 1,
+      "rejected": 0,
+      "queue_timeouts": 0,
+      "execution_timeouts": 0,
+      "cancelled": 0,
+      "late_discarded": 0,
+      "unexpected": 0,
+      "health": 200,
+      "consistent": true,
+      "timings": {
+        "SESSION_BUSY": {
+          "queue_wait_ms": {
+            "p50": 0.001,
+            "p95": 0.001,
+            "p99": 0.001
+          },
+          "total_duration_ms": {
+            "p50": 1.942,
+            "p95": 1.942,
+            "p99": 1.942
+          }
+        },
+        "success": {
+          "queue_wait_ms": {
+            "p50": 0.002,
+            "p95": 0.002,
+            "p99": 0.002
+          },
+          "total_duration_ms": {
+            "p50": 3.563,
+            "p95": 3.563,
+            "p99": 3.563
+          }
+        }
+      },
+      "samples": [
+        {
+          "outcome": "SESSION_BUSY",
+          "queue_wait_ms": 0.0012079981388524175,
+          "total_duration_ms": 1.941875001648441,
+          "worker_execution_ms": 1.6701669956091791,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0023329921532422304,
+          "total_duration_ms": 3.5629999911179766,
+          "worker_execution_ms": 3.3768749999580905,
+          "model_duration_ms": 1.071666003554128
+        }
+      ],
+      "workers": [
+        {
+          "outcome": "SESSION_BUSY",
+          "queue_wait_ms": 0.0012079981388524175,
+          "total_duration_ms": 1.92116700054612,
+          "worker_execution_ms": 1.6701669956091791,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.0023329921532422304,
+          "total_duration_ms": 3.543416998581961,
+          "worker_execution_ms": 3.3768749999580905,
+          "model_duration_ms": 1.071666003554128
+        }
+      ]
+    },
+    {
+      "case": "queue_timeout",
+      "requests": 3,
+      "config": {
+        "max_workers": 1,
+        "max_queue_size": 2,
+        "queue_timeout_seconds": 0.5,
+        "total_timeout_seconds": 60,
+        "llm_call_timeout_seconds": 30
+      },
+      "model_peak": 1,
+      "worker_peak": 1,
+      "queue_peak": 2,
+      "success": 1,
+      "conflicts": 0,
+      "rejected": 0,
+      "queue_timeouts": 2,
+      "execution_timeouts": 0,
+      "cancelled": 0,
+      "late_discarded": 0,
+      "unexpected": 0,
+      "health": 200,
+      "consistent": true,
+      "timings": {
+        "QUEUE_TIMEOUT": {
+          "queue_wait_ms": {
+            "p50": 502.307,
+            "p95": 502.958,
+            "p99": 502.958
+          },
+          "total_duration_ms": {
+            "p50": 502.307,
+            "p95": 502.958,
+            "p99": 502.958
+          }
+        },
+        "success": {
+          "queue_wait_ms": {
+            "p50": 0.002,
+            "p95": 0.002,
+            "p99": 0.002
+          },
+          "total_duration_ms": {
+            "p50": 508.97,
+            "p95": 508.97,
+            "p99": 508.97
+          }
+        }
+      },
+      "samples": [
+        {
+          "outcome": "QUEUE_TIMEOUT",
+          "queue_wait_ms": 502.3070000024745,
+          "total_duration_ms": 502.3070000024745,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "QUEUE_TIMEOUT",
+          "queue_wait_ms": 502.95758299762383,
+          "total_duration_ms": 502.95758299762383,
+          "worker_execution_ms": 0,
+          "model_duration_ms": 0.0
+        },
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.001958003849722445,
+          "total_duration_ms": 508.96954200288747,
+          "worker_execution_ms": 508.6727919988334,
+          "model_duration_ms": 504.3063750053989
+        }
+      ],
+      "workers": [
+        {
+          "outcome": "success",
+          "queue_wait_ms": 0.001958003849722445,
+          "total_duration_ms": 508.9271250035381,
+          "worker_execution_ms": 508.6727919988334,
+          "model_duration_ms": 504.3063750053989
+        }
+      ]
+    },
+    {
+      "case": "cancel",
+      "requests": 1,
+      "config": {
+        "max_workers": 1,
+        "max_queue_size": 0,
+        "queue_timeout_seconds": 5,
+        "total_timeout_seconds": 60,
+        "llm_call_timeout_seconds": 30
+      },
+      "model_peak": 1,
+      "worker_peak": 1,
+      "queue_peak": 0,
+      "success": 0,
+      "conflicts": 0,
+      "rejected": 0,
+      "queue_timeouts": 0,
+      "execution_timeouts": 0,
+      "cancelled": 1,
+      "late_discarded": 1,
+      "unexpected": 0,
+      "health": 200,
+      "consistent": true,
+      "timings": {
+        "cancelled": {
+          "queue_wait_ms": {
+            "p50": 0.004,
+            "p95": 0.004,
+            "p99": 0.004
+          },
+          "total_duration_ms": {
+            "p50": 1.948,
+            "p95": 1.948,
+            "p99": 1.948
+          }
+        }
+      },
+      "samples": [
+        {
+          "outcome": "cancelled",
+          "queue_wait_ms": 0.0036669953260570765,
+          "total_duration_ms": 1.9484999938867986,
+          "worker_execution_ms": 1.8184169894084334,
+          "model_duration_ms": 0.0
+        }
+      ],
+      "workers": [
+        {
+          "outcome": "discarded",
+          "queue_wait_ms": 0.0036669953260570765,
+          "total_duration_ms": 7.812916999682784,
+          "worker_execution_ms": 7.618499992531724,
+          "model_duration_ms": 0.937666991376318
+        }
+      ]
+    },
+    {
+      "case": "execution_timeout",
+      "requests": 1,
+      "config": {
+        "max_workers": 1,
+        "max_queue_size": 0,
+        "queue_timeout_seconds": 5,
+        "total_timeout_seconds": 0.5,
+        "llm_call_timeout_seconds": 30
+      },
+      "model_peak": 1,
+      "worker_peak": 1,
+      "queue_peak": 0,
+      "success": 0,
+      "conflicts": 0,
+      "rejected": 0,
+      "queue_timeouts": 0,
+      "execution_timeouts": 1,
+      "cancelled": 0,
+      "late_discarded": 1,
+      "unexpected": 0,
+      "health": 200,
+      "consistent": true,
+      "timings": {
+        "MODEL_TIMEOUT": {
+          "queue_wait_ms": {
+            "p50": 0.003,
+            "p95": 0.003,
+            "p99": 0.003
+          },
+          "total_duration_ms": {
+            "p50": 502.436,
+            "p95": 502.436,
+            "p99": 502.436
+          }
+        }
+      },
+      "samples": [
+        {
+          "outcome": "MODEL_TIMEOUT",
+          "queue_wait_ms": 0.0025420013116672635,
+          "total_duration_ms": 502.4357499933103,
+          "worker_execution_ms": 502.3491659958381,
+          "model_duration_ms": 0.0
+        }
+      ],
+      "workers": [
+        {
+          "outcome": "discarded",
+          "queue_wait_ms": 0.0025420013116672635,
+          "total_duration_ms": 508.076333993813,
+          "worker_execution_ms": 507.88283300062176,
+          "model_duration_ms": 504.0442500030622
+        }
+      ]
+    }
+  ]
+}

@@ -8,10 +8,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
 from . import store, tools
+
+if TYPE_CHECKING:
+    from .execution import ExecutionControl
 
 LEASE = timedelta(seconds=90)
 
@@ -83,6 +86,7 @@ class Attempt:
     digest: str
     trace_id: str
     attempt_id: str = field(default_factory=lambda: uuid4().hex)
+    control: "ExecutionControl | None" = field(default=None, compare=False, repr=False)
 
     @classmethod
     def message(cls, sid, owner, key, text, version, trace_id):
@@ -161,6 +165,8 @@ class MemorySessions:
             _check_version(op, s)
             if op.sid in self.active:
                 raise _busy()
+            if op.control:
+                op.control.check()
             self.active[op.sid] = op.attempt_id
             self.digests[key] = op.digest
             return Conversation(s.owner, op.sid, s.version, s.reply, deepcopy(s.preview))
@@ -173,6 +179,8 @@ class MemorySessions:
         with self.access(op.sid, op.owner) as s:
             if self.active.get(op.sid) != op.attempt_id or s.version != op.version:
                 raise _lost()
+            if op.control:
+                op.control.publish()
             s.history.extend(deepcopy(turn))
             s.version, s.reply = response["version"], response["reply"]
             s.preview = deepcopy(response["preview"])
@@ -281,6 +289,8 @@ class SQLiteSessions:
 
     def acquire(self, op):
         with self._db(write=True) as db:
+            if op.control:
+                op.control.check()
             session, instant, receipt = self._prepare(db, op)
             if receipt is not None:
                 return receipt
@@ -364,6 +374,8 @@ class SQLiteSessions:
             """, (receipt, now, op.sid, op.key, op.attempt_id, self._now().isoformat()))
             if done.rowcount != 1:
                 raise _lost()
+            if op.control:
+                op.control.publish()
         return response
 
     def fail(self, op):

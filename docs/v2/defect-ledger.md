@@ -126,3 +126,37 @@ R04-C 开发期间用人工变异验证实验框架。test_incomplete_response �
 **根因与修复**　Agent._call_model 在准备输入之前确定了单次超时上限并启动模型计时。现在保留构建前检查，每次构建完成后再次读取剩余总时间。余额小于等于零时沿用 timeout 路径，否则取余额与单次上限的较小值，再启动独立模型计时。总时间起点保持不变。
 
 **回归**　运行 `python -m unittest tests.test_context_api.ContextDeadlineTests tests.test_context_api.ContextApiTests.test_context_timeout_preserves_session`。8 项测试覆盖超时、相等边界、剩余时间、单次上限、工具后调用、重试、模型耗时及 HTTP 504。修复前报告 8 个失败断言（含两个重试子用例，单次上限测试已通过），修复后 8 项全部通过。HTTP 测试核对版本、历史、有效预览、业务表、原回执、失败执行权清理及同键后续请求。
+
+## V2-D024 · HTTP 任务取消后，已进入写事务的消息仍可发布
+
+**发现与复现**　R06-A 测试先行。先在 R05 基准 d996aa6 上用临时 SQLite 文件和脚本模型生成预览，在 SQLiteSessions._update_preview 写完事务内的预览后用线程事件暂停。取消 HTTP 任务、确认收到 CancelledError，再放行工作线程并等待第二个写者取得锁。test_cancel_before_publication 的原始失败输出为 `First list contains 1 additional elements.`，期望历史为空，实际已多出一轮。
+
+**根因**　取消 ASGI 协程不会终止已经运行的同步线程。原有 attempt_id、版本和租约能防止失去执行权的请求覆盖接管者，但客户端任务取消本身不会使这些条件失效。
+
+**修复与回归**　每次执行使用一次性发布权。撤销胜出后，工作线程即使已进入 SQLite 写事务，也必须在提交前抛错回滚。原线程和独立清理线程均以 attempt_id 限定 fail。运行 `python -m unittest tests.test_execution_api`，覆盖空历史、无新预览、失败回执为空、取消前后接管、迟到异常、提交先胜后响应丢失及同键重放。已取得发布权的事务允许结束。普通网络断连不保证触发任务取消。
+
+## V2-D025 · R06-A 初版统一截止时间覆盖了更短的 Agent 时限
+
+**发现与复现**　接入执行控制后，原有 test_context_timeout_preserves_session 得到 `AssertionError: 200 != 504`。仅恢复本地时限后，test_retry_and_stage_timing 又得到 `[9.999964083006489, 8.0] != [10, 8]`，暴露出两个计时来源混用。
+
+**修复与回归**　PreviewAgent 初始化时继承请求的单调时钟和时限，允许更短的实例时限。每次模型调用取 Agent 余额和请求余额的较小值。两项测试均已通过，未改动 R05 的测试。
+
+## V2-D026 · 同步工作抛出 CancelledError 导致虚假成功和租约残留
+
+**复现**　独立审查发现。修复前 test_worker_cancelled_error_is_failed_attempt 在真实临时 SQLite 已有预览上注入模型 CancelledError，得到 `('ValidationError', [('processing', 0, 1)], [('worker', 'success'), ('request', 'success')])`，两个数字分别表示 lease_until 和 response_json 是否为 NULL。登记刚完成便抛错也留下 processing。取消正在等待线程的调度协程时，线程仍被事件阻塞，工作槽却显示 `0 != 1`。首次调度前取消还会让等待者超时。统计回调直接抛同类异常也能打断请求。
+
+**原因与修复**　asyncio.CancelledError 不由 except Exception 捕获。原调度协程在 finally 中把未赋值结果当成功返回，同时释放工作槽。同步执行取消现在按 attempt_id 清理，在线程边界转为 503 AGENT_UNAVAILABLE。调用方取消保留传播。内部调度任务取消则撤销发布权，等真实工作 Future 完成后释放槽位。初版使用 shield 时，Python 3.14 的事件循环报告 `ServiceError exception in shielded future`，改用 asyncio.wait 等待并显式取回迟到异常。同步统计回调隔离自身抛出的取消异常。
+
+**验证**　tests.test_execution 和 tests.test_execution_api 覆盖模型、工具、登记后异常、回调、调度前后取消、事件循环异常处理器、容量恢复、同键重试、旧尝试与接管者、关闭竞争和发布后物理提交失败。没有笼统捕获 BaseException。
+
+## V2-D027 · 模型和工具返回后漏检更短的 Agent 时限
+
+**复现**　独立审查发现。test_effective_agent_deadline 用假时钟设置请求 10 秒、Agent 1 秒，模型收到 1 秒上限。耗时 2 秒或恰好 1 秒时均得到 `(200, [('succeeded', 0)]) != (504, [('failed', 1)])`，其中数字为 response_json 是否为 NULL。重试累积耗尽也错误成功，异常路径得到 503。事务内推进时钟至局部截止点时，test_local_expiry_before_final_publish 得到 `200 != 504`。
+
+**原因与修复**　原调用前取两个预算的较小值，返回后只检查请求控制对象。现将更短时限传播至发布检查，HTTP 模型和工具正常或异常返回时重新核算有效余额。余额等于零即停止。保留上下文准备前后及单次调用限制。上述测试也核对原回执、版本、历史、预览、业务表和正常成功路径。
+
+## V2-D028 · 容量实验遗漏请求与回执的完整绑定
+
+**复现**　独立审查发现。tests.test_execution_review 在真实实验快照的深拷贝上逐字段修改。修复前单改成功操作的 op_key、action、trace_id 或 http，以及把同会话胜者的键改成竞争失败者的键，均得到 `AssertionError: True is not false`。单改失败操作的追踪编号、操作类型或键也被放过。
+
+**原因与修复**　旧判分仅比较会话、状态和响应摘要。现从请求端取实际键、会话、独立追踪编号、HTTP 分类和正文摘要，按预期副作用生成完整操作行集合，逐项核对状态、租约清除及 SQL NULL。保留原有业务表摘要、会话、轮次、外键校验并核对数量快照。反例先验证原始正样本，再对副本单点变异。旧版容量报告保留在 [修复前副本](execution-experiment-before-d028.json)，未修改 R07 快照格式。

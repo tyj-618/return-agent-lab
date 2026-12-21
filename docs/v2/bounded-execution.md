@@ -1,5 +1,7 @@
 # R06-A · 异步服务入口与受限 Agent 并发
 
+本文记录 `sync_threaded` 兼容路径。R06-B 的[原生异步路径](native-async-agent.md)沿用 FIFO 和发布权，active_workers 表示在途 Agent 数。原生模式的 worker_execution_ms 含协程等待，实际线程占用需另行测量。原生模式另设一个清理线程，并在关闭客户端前等待真实工作结束。
+
 R05 的同步 FastAPI 消息路由由框架线程池调度。长时间阻塞的模型与其他同步接口共享线程资源，取消等待响应的任务也无法阻止线程继续提交。R06-A 只改造消息调度。Agent、模型 chat、工具和 SQLite 仍为同步调用，CLI 与直接调用 SessionService.message 的入口保持兼容。
 
 ## 调用路径

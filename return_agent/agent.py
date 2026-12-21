@@ -2,6 +2,7 @@ import json
 import time
 import uuid
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from . import store, tools
@@ -60,6 +61,26 @@ def _summarize(result):
     if isinstance(data, list):
         return f"ok=true, {len(data)} rows"
     return "ok=true"
+
+
+@dataclass(frozen=True)
+class ModelCall:
+    messages: list
+    tools: list
+    timeout: float
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    call: dict
+
+
+def _exchange(request):
+    """Resume at the original call site so both drivers share error handling."""
+    value, error = yield request
+    if error is not None:
+        raise error
+    return value
 
 
 class Agent:
@@ -132,6 +153,23 @@ class Agent:
         self.confirmation_id = None
 
     def run(self, user_message):
+        steps = self._steps(user_message)
+        outcome = None
+        while True:
+            try:
+                request = steps.send(outcome)
+            except StopIteration as done:
+                return done.value
+            try:
+                if isinstance(request, ModelCall):
+                    value = self.llm.chat(request.messages, request.tools, timeout=request.timeout)
+                else:
+                    value = self._execute(request.call)
+                outcome = value, None
+            except Exception as exc:
+                outcome = None, exc
+
+    def _steps(self, user_message):
         self._turn_start = len(self.messages)
         self.messages.append({"role": "user", "content": user_message})
         self.tracer.user_message(self._step, user_message)
@@ -154,7 +192,7 @@ class Agent:
 
             turns += 1
             self._step += 1
-            response, stop_reason, detail = self._call_model()
+            response, stop_reason, detail = yield from self._call_model()
             if stop_reason is not None:
                 return self._stop(stop_reason, turns, tool_call_count, detail)
 
@@ -193,7 +231,7 @@ class Agent:
                 else:
                     tool_call_count += 1
                     try:
-                        result, should_clear = self._execute(call)
+                        result, should_clear = yield from _exchange(ToolCall(call))
                     except Exception:
                         self._check_execution()
                         raise
@@ -240,7 +278,7 @@ class Agent:
                 call_timeout = min(self.llm_call_timeout_seconds, remaining)
                 started = self.clock()
                 try:
-                    response = self.llm.chat(messages, tools, timeout=call_timeout)
+                    response = yield from _exchange(ModelCall(messages, tools, call_timeout))
                 except Exception:
                     self._check_execution()
                     raise
@@ -262,7 +300,8 @@ class Agent:
             )
             return response, None, None
 
-    def _execute(self, call):
+    def _execute(self, call, *, connection=None):
+        conn = self.conn if connection is None else connection
         name = call.get("name")
         args = call.get("arguments")
         started = self.clock()
@@ -274,12 +313,12 @@ class Agent:
         elif call.get("parse_error") or not isinstance(args, dict):
             result = _system_error("INVALID_TOOL_CALL", "工具参数无法解析")
         elif name == "query_orders":
-            result = tools.query_orders(self.conn, self.current_user_id)
+            result = tools.query_orders(conn, self.current_user_id)
         elif name == "get_return_policy":
             result = tools.get_return_policy()
         elif name == "submit_return_request":
             result = tools.submit_return_request(
-                self.conn, self.current_user_id, self.confirmation_id
+                conn, self.current_user_id, self.confirmation_id
             )
             status = (result.get("data") or {}).get("status")
             code = (result.get("error") or {}).get("code")
@@ -287,16 +326,16 @@ class Agent:
                 should_clear = True
         else:
             result = tools.preview_return_request(
-                self.conn,
+                conn,
                 self.current_user_id,
                 args.get("order_line_id"),
                 args.get("quantity"),
             )
             if result["ok"] and self.confirmation_id:
                 try:
-                    with store.transaction(self.conn):
+                    with store.transaction(conn):
                         store.update_confirmation_status(
-                            self.conn, self.confirmation_id, "invalid"
+                            conn, self.confirmation_id, "invalid"
                         )
                 except store.StoreError:
                     result = _system_error("TRANSACTION_FAILED", "旧确认无法失效，方案未更新")

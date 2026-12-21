@@ -1,4 +1,5 @@
 """Local-only HTTP demo. Start with uvicorn return_agent.api:create_app --factory."""
+import inspect
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -11,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from .api_runtime import AsyncDemoModel
 from .execution import BoundedAgentExecutor, ExecutionConfig
 from .service import SessionService, demo_connection
 from .session_store import SQLiteSessions, ServiceError, utc_now
@@ -104,22 +106,50 @@ def failure(status, code, message, trace_id):
 
 def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=None,
                connect=None, db_path=DEFAULT_DB, context_builder=None, context_observer=None,
-               execution_config=None, execution_observer=None, monotonic=time.monotonic):
+               execution_config=None, execution_observer=None, monotonic=time.monotonic,
+               execution_mode="sync_threaded", async_model=None, async_model_factory=None,
+               blocking_workers=None):
+    native = execution_mode == "native_async"
+    if execution_mode not in ("sync_threaded", "native_async"):
+        raise ValueError("Unknown execution mode")
+    if async_model_factory is not None and (not callable(async_model_factory)
+                                            or inspect.iscoroutinefunction(async_model_factory)):
+        raise ValueError("Expected a synchronous async model factory")
+    if native:
+        if model is not None or (async_model is not None and async_model_factory is not None):
+            raise ValueError("Specify only async_model or async_model_factory")
+        model = AsyncDemoModel() if async_model is None else async_model
+    elif async_model is not None or async_model_factory is not None:
+        raise ValueError("Async models require native_async")
+    if model is not None:
+        chat = getattr(model, "chat", None)
+        if not callable(chat) or inspect.iscoroutinefunction(chat) != native:
+            raise ValueError("Model chat does not match execution mode")
+
     executor = BoundedAgentExecutor(execution_config or ExecutionConfig(),
-                                    clock=monotonic, observer=execution_observer)
+                                    clock=monotonic, observer=execution_observer,
+                                    native=native, blocking_workers=blocking_workers)
 
     @asynccontextmanager
     async def lifespan(app):
+        owned = None
         try:
+            if async_model_factory is not None:
+                owned = async_model_factory()
+                if not inspect.iscoroutinefunction(getattr(owned, "chat", None)):
+                    raise ValueError("Factory must return an async model")
+                service.model = owned
             yield
         finally:
             await executor.close()
+            if inspect.iscoroutinefunction(getattr(owned, "close", None)):
+                await owned.close()
 
     if sessions is None:
         sessions = SQLiteSessions(db_path, clock=clock, seed_new=True)
     if connect is None:
         connect = sessions.connect if isinstance(sessions, SQLiteSessions) else demo_connection
-    app = FastAPI(title="Return Agent · Local Demo", version="R06-A", lifespan=lifespan)
+    app = FastAPI(title="Return Agent · Local Demo", version="R06-B", lifespan=lifespan)
     app.state.executor = executor
     service = SessionService(model=model, sessions=sessions, clock=clock, connect=connect,
                              context_builder=context_builder, context_observer=context_observer)
@@ -153,6 +183,12 @@ def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=Non
         trace_id = request.state.trace_id
 
         def work(control):
+            if native:
+                if async_model_factory is not None and service.model is model:
+                    raise ServiceError(503, "AGENT_UNAVAILABLE", "模型尚未启动")
+                return service.message_async(session_id, owner, key.strip(), body.text,
+                                             body.expected_version, trace_id, control=control,
+                                             blocking=executor.blocking, release=executor.release)
             return service.message(session_id, owner, key.strip(), body.text,
                                    body.expected_version, trace_id, control=control)
 
@@ -180,3 +216,7 @@ def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=Non
             body.expected_version, request.state.trace_id))
 
     return app
+
+
+def create_native_app():
+    return create_app(execution_mode="native_async")

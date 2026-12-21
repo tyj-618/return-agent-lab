@@ -1,0 +1,15 @@
+--- eval/async_eval.py
++++ before-d030/eval/async_eval.py
+@@ -234,2 +233,0 @@
+-    # The per-thread subsequence is chronological. End (-1) precedes start
+-    # (+1) on ties, so adjacent half-open intervals can share a worker.
+@@ -237,2 +234,0 @@
+-        if threads and delta == 1 and active[tid]:
+-            raise ValueError(f"Overlapping blocking intervals on thread {tid}")
+@@ -263,3 +258,0 @@
+-    # Validate the combined physical workload before aggregating repetitions.
+-    # Native model waits can overlap on the loop and are not blocking units.
+-    blocking = db if native else db + model
+@@ -269 +262 @@
+-            or peak(model) > config.max_workers or peak(blocking, threads=True) > threads
++            or peak(model) > config.max_workers or peak(db, threads=True) > threads

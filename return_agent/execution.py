@@ -53,6 +53,10 @@ class ExecutionControl:
         self.call_limit = config.llm_call_timeout_seconds
         self.model_seconds = 0.0
         self.cleanup = None
+        self.cleanup_future = None
+        self.model_task = None
+        self.expire = None
+        self.agent_timer = None
         self._decision = Lock()
         self.revoked = False
 
@@ -62,6 +66,36 @@ class ExecutionControl:
     def limit_agent(self, seconds):
         # Keep the earlier cutoff through snapshot validation and publication.
         self.deadline = min(self.deadline, self.clock() + seconds)
+
+        if self.expire:
+            self.agent_timer = asyncio.get_running_loop().call_later(max(0, self.remaining()), self.expire)
+
+    async def await_model(self, model, request):
+        # Only this child is interruptible. Never detach a model that catches cancellation.
+        async def invoke():
+            self.check()
+            timeout = min(self.remaining(), request.timeout - (self.clock() - start))
+            if timeout <= 0:
+                raise _timeout()
+            return await model.chat(request.messages, request.tools, timeout=timeout)
+
+        self.check()
+        start = self.clock()
+        self.model_task = asyncio.create_task(invoke())
+        timer = asyncio.get_running_loop().call_later(request.timeout, self.expire)
+        try:
+            try:
+                result = await self.model_task
+            except (Exception, asyncio.CancelledError):
+                if self.clock() - start >= request.timeout:
+                    raise _timeout() from None
+                raise
+            if self.clock() - start >= request.timeout:
+                raise _timeout()
+            return result
+        finally:
+            timer.cancel()
+            self.model_task = None
 
     def check(self):
         if self.remaining() <= 0:
@@ -97,11 +131,18 @@ class _Job:
 
 
 class BoundedAgentExecutor:
-    def __init__(self, config, *, clock=time.monotonic, observer=None):
+    def __init__(self, config, *, clock=time.monotonic, observer=None,
+                 native=False, blocking_workers=None):
         self.config = config
         self.clock = clock
         self.observer = observer
-        self._pool = ThreadPoolExecutor(config.max_workers, thread_name_prefix="return-agent")
+        self.native = native
+        self._loop = None
+        workers = config.max_workers if blocking_workers is None else blocking_workers
+        if type(workers) is not int or workers < 1:
+            raise ValueError("Invalid blocking worker capacity")
+        self._pool = ThreadPoolExecutor(workers, thread_name_prefix="return-db" if native else "return-agent")
+        self._cleanup = ThreadPoolExecutor(1, thread_name_prefix="return-cleanup") if native else None
         self._running = set()
         self._waiting = deque()
         self._background = set()
@@ -146,8 +187,19 @@ class BoundedAgentExecutor:
     async def wait_idle(self):
         await self._idle.wait()
 
+    async def blocking(self, func, *args):
+        # At most one outstanding unit per admitted native Agent.
+        return await asyncio.get_running_loop().run_in_executor(self._pool, copy_context().run, func, *args)
+
+    async def release(self, func, op):
+        return await asyncio.get_running_loop().run_in_executor(self._cleanup, func, op)
+
     async def run(self, work, trace_id):
         loop = asyncio.get_running_loop()
+        if self.native:
+            if self._loop is not None and self._loop is not loop:
+                raise RuntimeError("Executor belongs to another event loop")
+            self._loop = loop
         c = ExecutionControl(self.config, self.clock)
         job = _Job(trace_id, work, c, loop.create_future(), copy_context())
         outcome = "cancelled"
@@ -183,9 +235,15 @@ class BoundedAgentExecutor:
     def _abort(self, job):
         if job in self._waiting:
             self._waiting.remove(job)
-        if job.control.revoke() and job.control.cleanup is not None:
-            # Independent of occupied model slots. fail() is guarded by attempt_id.
-            self._track(asyncio.get_running_loop().run_in_executor(None, job.control.cleanup))
+        control = job.control
+        if not control.revoke():
+            return
+        if control.model_task is not None:
+            control.model_task.cancel()
+        if control.cleanup is not None:
+            # Independent of occupied model and database slots. Guarded by attempt_id.
+            control.cleanup_future = asyncio.get_running_loop().run_in_executor(self._cleanup, control.cleanup)
+            self._track(control.cleanup_future)
 
     def _expire(self, job):
         if job.reply.done():
@@ -238,12 +296,34 @@ class BoundedAgentExecutor:
         finally:
             job.finished = self.clock()
 
+    async def _invoke_native(self, job):
+        job.started = self.clock()
+        control = job.control
+        control.expire = lambda: self._expire(job)
+        try:
+            control.check()
+            value = await job.work(control)
+            control.check()
+            return value
+        except asyncio.CancelledError as exc:
+            raise _unavailable() from exc
+        finally:
+            if control.agent_timer:
+                control.agent_timer.cancel()
+            control.expire = None
+            if control.cleanup_future:
+                await asyncio.wait({control.cleanup_future})
+            job.finished = self.clock()
+
     async def _drive(self, job):
         value = error = None
         try:
             if not job.reply.done():
-                job.worker = asyncio.get_running_loop().run_in_executor(
-                    self._pool, job.context.run, self._invoke, job)
+                if self.native:
+                    job.worker = asyncio.create_task(self._invoke_native(job), context=job.context)
+                else:
+                    job.worker = asyncio.get_running_loop().run_in_executor(
+                        self._pool, job.context.run, self._invoke, job)
                 # Cancelling wait() leaves the worker future intact. Await the
                 # completed future only after this cancellation point.
                 await asyncio.wait({job.worker})
@@ -289,4 +369,9 @@ class BoundedAgentExecutor:
             self._abort(job)
             if not job.reply.done():
                 job.reply.set_result((None, _busy()))
-        await asyncio.to_thread(self._pool.shutdown, wait=False, cancel_futures=True)
+        if self.native:
+            await self.wait_idle()
+            self._cleanup.shutdown(wait=False)
+            self._pool.shutdown(wait=False)
+        else:
+            await asyncio.to_thread(self._pool.shutdown, wait=False, cancel_futures=True)

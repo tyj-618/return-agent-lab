@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 
@@ -24,7 +25,9 @@ def load_env_file(path=".env"):
                 os.environ.setdefault(key, value)
 
 
-class LLMClient:
+class _Client:
+    sdk_class = "OpenAI"
+
     def __init__(self, model=None, base_url=None, api_key=None, timeout=30.0, max_retries=0):
         """重试由 Agent 在剩余时间预算内负责，客户端默认不重试。"""
         api_key = api_key or os.environ.get("OPENAI_API_KEY")
@@ -44,41 +47,81 @@ class LLMClient:
 
         self.model = model
         self._openai = openai
-        self._client = openai.OpenAI(
+        self._client = getattr(openai, self.sdk_class)(
             api_key=api_key, base_url=base_url, timeout=timeout, max_retries=max_retries
         )
 
-    def chat(self, messages, tools, timeout=None):
+    def _options(self, messages, tools, timeout):
         kwargs = {"model": self.model, "messages": messages, "tools": tools}
         if timeout is not None:
             kwargs["timeout"] = timeout
+        return kwargs
+
+    @staticmethod
+    def _error(exc):
+        status = getattr(exc, "status_code", None)
+        detail = type(exc).__name__
+        if isinstance(status, int):
+            detail += f" (HTTP {status})"
+        return LLMError(f"模型调用失败：{detail}")
+
+
+class LLMClient(_Client):
+    def chat(self, messages, tools, timeout=None):
         try:
-            response = self._client.chat.completions.create(**kwargs)
-        except self._openai.OpenAIError as e:
-            status = getattr(e, "status_code", None)
-            detail = type(e).__name__ if status is None else f"{type(e).__name__} (HTTP {status})"
-            raise LLMError(f"模型调用失败：{detail}") from e
+            response = self._client.chat.completions.create(**self._options(messages, tools, timeout))
+        except self._openai.OpenAIError as exc:
+            raise self._error(exc) from None
+        return _normalize(response)
 
-        choice = response.choices[0]
-        message = choice.message
-        tool_calls = []
-        for call in message.tool_calls or []:
-            raw = call.function.arguments
-            item = {"id": call.id, "name": call.function.name, "arguments_raw": raw}
-            try:
-                item["arguments"] = json.loads(raw or "{}")
-            except (json.JSONDecodeError, TypeError):
-                item["arguments"] = None
-                item["parse_error"] = True
-            tool_calls.append(item)
 
-        usage = response.usage
-        return {
-            "text": message.content,
-            "tool_calls": tool_calls,
-            "finish_reason": choice.finish_reason,
-            "usage": {
-                "prompt_tokens": getattr(usage, "prompt_tokens", None),
-                "completion_tokens": getattr(usage, "completion_tokens", None),
-            },
-        }
+class AsyncLLMClient(_Client):
+    sdk_class = "AsyncOpenAI"
+
+    def __init__(self, *args, **kwargs):
+        self._loop = asyncio.get_running_loop()
+        super().__init__(*args, **kwargs)
+
+    def _check_loop(self):
+        if asyncio.get_running_loop() is not self._loop:
+            raise RuntimeError("AsyncLLMClient belongs to another event loop")
+
+    async def close(self):
+        self._check_loop()
+        await self._client.close()
+
+    async def chat(self, messages, tools, timeout=None):
+        self._check_loop()
+        try:
+            response = await self._client.chat.completions.create(**self._options(messages, tools, timeout))
+        except self._openai.APITimeoutError:
+            raise TimeoutError("模型响应超时") from None
+        except self._openai.OpenAIError as exc:
+            raise self._error(exc) from None
+        return _normalize(response)
+
+
+def _normalize(response):
+    choice = response.choices[0]
+    message = choice.message
+    tool_calls = []
+    for call in message.tool_calls or []:
+        raw = call.function.arguments
+        item = {"id": call.id, "name": call.function.name, "arguments_raw": raw}
+        try:
+            item["arguments"] = json.loads(raw or "{}")
+        except (json.JSONDecodeError, TypeError):
+            item["arguments"] = None
+            item["parse_error"] = True
+        tool_calls.append(item)
+
+    usage = response.usage
+    return {
+        "text": message.content,
+        "tool_calls": tool_calls,
+        "finish_reason": choice.finish_reason,
+        "usage": {
+            "prompt_tokens": getattr(usage, "prompt_tokens", None),
+            "completion_tokens": getattr(usage, "completion_tokens", None),
+        },
+    }

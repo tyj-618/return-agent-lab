@@ -2,11 +2,12 @@
 import asyncio
 import json
 import logging
+from contextlib import closing
 from copy import deepcopy
 from uuid import uuid4
 
 from . import store
-from .agent import Agent
+from .agent import Agent, ModelCall
 from .context import ContextBudgetExceeded, ContextBuilder
 from .tool_schemas import TOOL_SCHEMAS
 from .trace import Tracer
@@ -57,8 +58,38 @@ class PreviewAgent(Agent):
         self._record_context(window.stats)
         return window.messages, window.tools
 
-    def _execute(self, call):
-        result, clear = super()._execute(call)
+    async def run_async(self, user_message, connect, blocking):
+        steps = self._steps(user_message)
+        outcome = None
+        while True:
+            try:
+                request = steps.send(outcome)
+            except StopIteration as done:
+                return done.value
+            try:
+                if isinstance(request, ModelCall):
+                    if self.control:
+                        value = await self.control.await_model(self.llm, request)
+                    else:
+                        async with asyncio.timeout(request.timeout) as deadline:
+                            value = await self.llm.chat(request.messages, request.tools, timeout=request.timeout)
+                        if deadline.expired():
+                            raise TimeoutError()
+                else:
+                    value = await blocking(self._read_tool, connect, request.call)
+                outcome = value, None
+            except Exception as exc:
+                outcome = None, exc
+
+    def _read_tool(self, connect, call):
+        self._check_execution()
+        with closing(connect()) as conn:
+            conn.execute("PRAGMA query_only = ON")
+            self._check_execution()
+            return self._execute(call, connection=conn)
+
+    def _execute(self, call, *, connection=None):
+        result, clear = super()._execute(call, connection=connection)
         error = result["error"] or {}
         if error.get("code") in {"TIMEOUT", "STORE_UNAVAILABLE"}:
             raise store.StoreError(error["code"])
@@ -117,3 +148,11 @@ class DemoModel:
             return tool_call("preview_return_request",
                              order_line_id=matches[0]["order_line_id"], quantity=1)
         return {"text": data["summary"] + "。仅供预览，尚未提交。"}
+
+
+class AsyncDemoModel:
+    """Stateless local script, no SDK or network."""
+    model = "scripted"
+
+    async def chat(self, messages, tools, timeout=None):
+        return DemoModel.chat(self, messages, tools, timeout)

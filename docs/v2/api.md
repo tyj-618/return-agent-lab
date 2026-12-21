@@ -1,4 +1,4 @@
-# R06-A · 本地退货 API
+# R06-B · 本地退货 API
 
 本版本演示建会话、对话、生成预览、确认和取消。默认身份为模拟用户 U001，默认模型是离线脚本 DemoModel。脚本只识别下方示例句，其余普通输入返回使用提示。脚本读取查询结果，再请求现有预览工具校验。本地 HTTP 验证只检验服务链路。它没有真实模型回退路径，不能用来衡量自然语言理解能力。
 
@@ -15,6 +15,14 @@ python -m uvicorn return_agent.api:create_app --factory --host 127.0.0.1 --port 
 ```
 
 已有 uv 虚拟环境时可用 `uv pip install --python .venv/bin/python -r requirements-api.txt`。无需 .env 和 API Key。用浏览器打开 [Swagger UI](http://127.0.0.1:8000/docs)，选择接口后点击 Try it out。机器可读契约见 [OpenAPI JSON](http://127.0.0.1:8000/openapi.json)。服务只适合单进程本机演示，切勿暴露到公网。
+
+## 原生异步离线启动
+
+```bash
+python -m uvicorn return_agent.api:create_native_app --factory --host 127.0.0.1 --port 8000 --workers 1
+```
+
+两种模式使用下文相同的接口、样例和本地演示数据。默认 `sync_threaded` 使用 model。选择 `create_app(execution_mode="native_async")` 时默认使用无密钥 AsyncDemoModel，也可注入 async_model 或 async_model_factory。不要同时提供两种客户端。应用仅负责关闭工厂创建的客户端。详见[原生异步设计与复现实验](native-async-agent.md)。
 
 ## HTTP 模型输入
 
@@ -37,7 +45,7 @@ flowchart TD
     L --> K
     D --> E{消息类型}
     E -->|文字确认| F[仅提示独立确认操作]
-    E -->|普通消息| G[PreviewAgent 复用 Agent.run]
+    E -->|普通消息| G[PreviewAgent 共享执行循环]
     G --> W[按完整轮次构建独立窗口]
     W --> H[脚本或注入的模型]
     H --> G
@@ -46,7 +54,7 @@ flowchart TD
     J --> K[(SQLite 演示数据)]
 ```
 
-- `return_agent/api.py` 定义工厂、路由、请求与响应模型、错误格式。消息入口使用 async def，专用线程池运行同步服务和 Agent。其他同步路由仍由 FastAPI 调度。健康检查仅报告服务存活。
+- `return_agent/api.py` 定义工厂、路由、请求与响应模型、错误格式。消息入口使用 async def，默认在线程池运行同步服务，原生模式直接等待模型协程并在线程池执行 SQLite 单元。其他同步路由仍由 FastAPI 调度。健康检查仅报告服务存活。
 - `return_agent/execution.py` 管理每个应用的准入、队列、超时和撤销。工厂支持 execution_config、monotonic、execution_observer。默认 8 个工作槽、16 个等待位、最多排队 2 秒。见[受限并发与实验](bounded-execution.md)。
 - `return_agent/service.py` 编排消息执行。`return_agent/session_store.py` 提供 SQLiteSessions 和可注入的 MemorySessions。默认 API 在独立的 `return_agent/data/sessions.db` 持久化会话和回执，仅新建空库时初始化业务种子。普通消息使用独立的 query_only 业务连接。详见[迁移与重启恢复](session-persistence.md)。
 - `return_agent/api_runtime.py` 每轮新建 PreviewAgent，恢复该会话的历史，成功后才保存新轮次。ApiTrace 仅向调试日志输出事件类型、步骤和追踪编号。服务端从成功的工具方案读取订单行、数量和规则版本，保存工具首次返回的商品名并按用户回查核对，生成预览编号和有效期。回复文本没有生成预览的权限。
@@ -144,7 +152,18 @@ curl -sS "$url/$action" -H 'Content-Type: application/json' -H 'Idempotency-Key:
 | 503 | AGENT_UNAVAILABLE / STORE_UNAVAILABLE | 模型失败、循环未正常结束或存储不可用，稍后重试 |
 | 504 | MODEL_TIMEOUT | Agent 超时或客户端抛出 TimeoutError，稍后重试 |
 
-503、504 的 retryable 为 true。旧客户端若将底层超时统一包装为 LLMError，则重试耗尽按 503 处理。模型内部异常细节不回传。
+503、504 的 retryable 为 true，模型内部异常细节不回传。
+
+### SDK 超时与服务端截止时间
+
+当请求仍有充足预算、SDK 默认关闭内部重试且每次立即抛出 OpenAI APITimeoutError 时，两条路径有以下兼容差异。
+
+|模式|异常处理|SDK 调用次数|HTTP 结果|
+|---|---|---:|---|
+|sync_threaded（默认）|同步客户端包装为 LLMError，Agent 额外重试两次|3|503 AGENT_UNAVAILABLE|
+|native_async|异步客户端映射为 TimeoutError，停止重试|1|504 MODEL_TIMEOUT|
+
+当首次调用异常返回时已达到服务端请求截止时间，两种模式均只调用一次并返回 504 MODEL_TIMEOUT。实际调用次数受剩余预算限制。单独的 FIFO 排队上限先耗尽时仍为 503 QUEUE_TIMEOUT。上述模型失败不会推进版本、追加历史、替换当前预览或产生成功回执。失败操作按 attempt_id 清理，调用方可使用原幂等键重试。
 
 消息路由先完成请求校验和身份依赖，再统一准入，包括文字确认和重放。满载时可以先于 404、409 或成功重放返回 503。获得容量后才在仓储核对所有权、幂等键和版本。收到 504 或响应丢失时，提交可能已赢得发布权，请先用原键和原参数重试。任务取消与底层网络断连的区别见执行文档。
 

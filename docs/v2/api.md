@@ -1,4 +1,4 @@
-# R05 · 本地退货 API
+# R06-A · 本地退货 API
 
 本版本演示建会话、对话、生成预览、确认和取消。默认身份为模拟用户 U001，默认模型是离线脚本 DemoModel。脚本只识别下方示例句，其余普通输入返回使用提示。脚本读取查询结果，再请求现有预览工具校验。本地 HTTP 验证只检验服务链路。它没有真实模型回退路径，不能用来衡量自然语言理解能力。
 
@@ -29,7 +29,9 @@ SQLite 以 previews 为当前预览来源，原始方案哈希仅保存在内部
 ```mermaid
 flowchart TD
     A[HTTP] --> B[FastAPI 路由 / Pydantic / 身份依赖]
-    B --> C[SessionService]
+    B -->|消息| Q[专用执行器与有界 FIFO]
+    Q --> C[SessionService]
+    B -->|创建、读取、确认、取消| C
     C --> D[SessionRepository / SQLiteSessions]
     D -->|确认或取消| L[确定性短事务与回执]
     L --> K
@@ -44,7 +46,8 @@ flowchart TD
     J --> K[(SQLite 演示数据)]
 ```
 
-- `return_agent/api.py` 定义工厂、同步路由、请求与响应模型、错误格式。FastAPI 在线程池运行同步路由。健康检查仅报告服务存活。
+- `return_agent/api.py` 定义工厂、路由、请求与响应模型、错误格式。消息入口使用 async def，专用线程池运行同步服务和 Agent。其他同步路由仍由 FastAPI 调度。健康检查仅报告服务存活。
+- `return_agent/execution.py` 管理每个应用的准入、队列、超时和撤销。工厂支持 execution_config、monotonic、execution_observer。默认 8 个工作槽、16 个等待位、最多排队 2 秒。见[受限并发与实验](bounded-execution.md)。
 - `return_agent/service.py` 编排消息执行。`return_agent/session_store.py` 提供 SQLiteSessions 和可注入的 MemorySessions。默认 API 在独立的 `return_agent/data/sessions.db` 持久化会话和回执，仅新建空库时初始化业务种子。普通消息使用独立的 query_only 业务连接。详见[迁移与重启恢复](session-persistence.md)。
 - `return_agent/api_runtime.py` 每轮新建 PreviewAgent，恢复该会话的历史，成功后才保存新轮次。ApiTrace 仅向调试日志输出事件类型、步骤和追踪编号。服务端从成功的工具方案读取订单行、数量和规则版本，保存工具首次返回的商品名并按用户回查核对，生成预览编号和有效期。回复文本没有生成预览的权限。
 - `return_agent/agent.py` 通过 tool_schemas 和 allowed_tools 分别约束模型可见工具和实际执行。HTTP 仅允许 query_orders、get_return_policy、preview_return_request。CLI 和旧评测仍使用四工具。直接复用 ChatSession.handle 会在“确认提交”时创建确认记录并再次运行模型，因此 HTTP 入口单独处理这句话。
@@ -136,10 +139,14 @@ curl -sS "$url/$action" -H 'Content-Type: application/json' -H 'Idempotency-Key:
 | 422 | INVALID_REQUEST | 检查请求体和幂等键 |
 | 422 | CONTEXT_BUDGET_EXCEEDED | 本轮必要内容超过预算，检查输入、工具结果大小或服务配置，retryable=false |
 | 500 | CONTEXT_PROTOCOL_ERROR | 消息顺序或工具调用与结果关联异常，检查历史和模型适配器，retryable=false |
+| 503 | AGENT_BUSY | 消息容量已满或应用正在关闭，稍后使用原键重试 |
+| 503 | QUEUE_TIMEOUT | 等待容量超时，未登记执行权，稍后使用原键重试 |
 | 503 | AGENT_UNAVAILABLE / STORE_UNAVAILABLE | 模型失败、循环未正常结束或存储不可用，稍后重试 |
 | 504 | MODEL_TIMEOUT | Agent 超时或客户端抛出 TimeoutError，稍后重试 |
 
 503、504 的 retryable 为 true。旧客户端若将底层超时统一包装为 LLMError，则重试耗尽按 503 处理。模型内部异常细节不回传。
+
+消息路由先完成请求校验和身份依赖，再统一准入，包括文字确认和重放。满载时可以先于 404、409 或成功重放返回 503。获得容量后才在仓储核对所有权、幂等键和版本。收到 504 或响应丢失时，提交可能已赢得发布权，请先用原键和原参数重试。任务取消与底层网络断连的区别见执行文档。
 
 ## 限制与后续衔接
 

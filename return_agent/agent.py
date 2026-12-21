@@ -79,6 +79,7 @@ class Agent:
         self.current_user_id = current_user_id
         self.tracer = tracer
         self.clock = clock
+        self.control = None
         self.messages = [{"role": "system", "content": system_prompt}]
         self.pending_plan = None
         self.confirmation_id = None
@@ -135,6 +136,8 @@ class Agent:
         self.messages.append({"role": "user", "content": user_message})
         self.tracer.user_message(self._step, user_message)
         self._started = self.clock()
+        if self.control:
+            self.control.limit_agent(self.timeout_seconds)
         self._tools_used = []
         turns = 0
         tool_call_count = 0
@@ -182,13 +185,19 @@ class Agent:
             # 同一批里的第二次 submit 仍要看到本次确认，所以等整批执行完再清空。
             clear_pending = False
             for call in tool_calls:
+                self._check_execution()
                 if tool_call_count >= self.max_tool_calls:
                     budget_exceeded = True
                     result = _system_error("TOOL_BUDGET_EXCEEDED", "本次请求的工具调用次数已达上限，未执行")
                     self._trace_tool(call, result, self.clock())
                 else:
                     tool_call_count += 1
-                    result, should_clear = self._execute(call)
+                    try:
+                        result, should_clear = self._execute(call)
+                    except Exception:
+                        self._check_execution()
+                        raise
+                    self._check_execution()
                     clear_pending = clear_pending or should_clear
                     if not result["ok"] and result["error"]["category"] == "system":
                         consecutive_errors += 1
@@ -205,7 +214,12 @@ class Agent:
                 return self._stop("max_tool_calls", turns, tool_call_count)
 
     def _remaining(self):
-        return self.timeout_seconds - (self.clock() - self._started)
+        local = self.timeout_seconds - (self.clock() - self._started)
+        return min(local, self.control.remaining()) if self.control else local
+
+    def _check_execution(self):
+        if self.control and self._remaining() <= 0:
+            raise TimeoutError()
 
     def _model_input(self):
         # The CLI and original evaluator retain their full conversation.
@@ -225,7 +239,15 @@ class Agent:
                     return None, "timeout", None
                 call_timeout = min(self.llm_call_timeout_seconds, remaining)
                 started = self.clock()
-                response = self.llm.chat(messages, tools, timeout=call_timeout)
+                try:
+                    response = self.llm.chat(messages, tools, timeout=call_timeout)
+                except Exception:
+                    self._check_execution()
+                    raise
+                finally:
+                    if self.control:
+                        self.control.model_seconds += self.clock() - started
+                self._check_execution()
             except LLMError as e:
                 attempts += 1
                 if self._remaining() > 0 and attempts <= self.max_llm_retries:

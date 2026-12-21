@@ -1,4 +1,5 @@
 """Read-only Agent configuration and offline model for the local HTTP demo."""
+import asyncio
 import json
 import logging
 from copy import deepcopy
@@ -23,8 +24,13 @@ class PreviewAgent(Agent):
     tool_schemas = [deepcopy(t) for t in TOOL_SCHEMAS if t["function"]["name"] in READ_TOOLS]
 
     def __init__(self, model, conn, owner, trace_id, wall_clock, *,
-                 context_builder=None, context_observer=None):
+                 context_builder=None, context_observer=None, control=None):
         super().__init__(model, conn, owner, ApiTrace(trace_id), system_prompt=PROMPT)
+        if control:
+            self.control = control
+            self.clock = control.clock
+            self.timeout_seconds = control.total_seconds
+            self.llm_call_timeout_seconds = control.call_limit
         self.context_builder = context_builder if context_builder is not None else ContextBuilder()
         self.context_observer = context_observer
         self.wall_clock = wall_clock
@@ -39,7 +45,7 @@ class PreviewAgent(Agent):
         if self.context_observer is not None:
             try:
                 self.context_observer(event)
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 logging.getLogger(__name__).warning("Context observer failed trace=%s", self.tracer.run_id)
 
     def _model_input(self):

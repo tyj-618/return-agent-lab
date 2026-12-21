@@ -1,4 +1,6 @@
 """Local-only HTTP demo. Start with uvicorn return_agent.api:create_app --factory."""
+import time
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -9,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from .execution import BoundedAgentExecutor, ExecutionConfig
 from .service import SessionService, demo_connection
 from .session_store import SQLiteSessions, ServiceError, utc_now
 
@@ -100,12 +103,24 @@ def failure(status, code, message, trace_id):
 
 
 def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=None,
-               connect=None, db_path=DEFAULT_DB, context_builder=None, context_observer=None):
+               connect=None, db_path=DEFAULT_DB, context_builder=None, context_observer=None,
+               execution_config=None, execution_observer=None, monotonic=time.monotonic):
+    executor = BoundedAgentExecutor(execution_config or ExecutionConfig(),
+                                    clock=monotonic, observer=execution_observer)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            await executor.close()
+
     if sessions is None:
         sessions = SQLiteSessions(db_path, clock=clock, seed_new=True)
     if connect is None:
         connect = sessions.connect if isinstance(sessions, SQLiteSessions) else demo_connection
-    app = FastAPI(title="Return Agent · Local Demo", version="R05")
+    app = FastAPI(title="Return Agent · Local Demo", version="R06-A", lifespan=lifespan)
+    app.state.executor = executor
     service = SessionService(model=model, sessions=sessions, clock=clock, connect=connect,
                              context_builder=context_builder, context_observer=context_observer)
 
@@ -131,12 +146,17 @@ def create_app(*, model=None, identity=current_user, clock=utc_now, sessions=Non
 
     @app.post("/v1/sessions/{session_id}/messages",
               responses={s: {"model": Error} for s in (404, 409, 422, 500, 503, 504)})
-    def message(session_id: str, body: Message, request: Request,
-                key: Annotated[str, Header(alias="Idempotency-Key", pattern=r"\S")],
-                owner: str = Depends(identity)) -> MessageResult:
+    async def message(session_id: str, body: Message, request: Request,
+                      key: Annotated[str, Header(alias="Idempotency-Key", pattern=r"\S")],
+                      owner: str = Depends(identity)) -> MessageResult:
         request.state.trace_id = uuid4().hex
-        result = service.message(session_id, owner, key.strip(), body.text,
-                                 body.expected_version, request.state.trace_id)
+        trace_id = request.state.trace_id
+
+        def work(control):
+            return service.message(session_id, owner, key.strip(), body.text,
+                                   body.expected_version, trace_id, control=control)
+
+        result = await executor.run(work, trace_id)
         return MessageResult.model_validate(result)
 
     action_errors = {s: {"model": Error} for s in (404, 409, 410, 422, 503)}

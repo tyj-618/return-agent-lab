@@ -1,0 +1,96 @@
+"""Capture only. Execution receives the environment, identity and events, never a Case."""
+from contextlib import AsyncExitStack, closing
+from uuid import uuid4
+
+from pydantic import Field
+
+from return_agent import store
+from ..contracts import Facts, Frame, Strict
+from ..fixtures import inject, snapshot
+from . import http
+from .cli import CLI
+
+
+class Observation(Strict):
+    facts: Facts | None = None
+    reason: str | None = None
+    engine: str | None = None
+    requests: list[dict | None] = Field(default_factory=list)
+    workers: dict | None = None
+    session: dict | None = None
+
+
+async def execute(mode, env, owner, turns, *, engine='native_async', model=None):
+    network = mode == 'http_agent'
+    obs = Observation(engine=engine if network else None)
+    async with AsyncExitStack() as stack:
+        if network:
+            client, executor, session = await http.connect(stack, env, owner, engine, model)
+            sid, version = session['session_id'], session['version']
+            obs.session = session
+        else:
+            db = stack.enter_context(closing(store.connect(env.path)))
+            cli = CLI(mode, db, owner, model)
+            sid = uuid4().hex
+        facts = obs.facts = Facts(mode=mode, owner=owner, session_id=sid,
+                                  initial=snapshot(env.path), frames=[])
+        previous = facts.initial
+        targets = {}
+        for e in turns:
+            pid = None
+            if e.ref:
+                pid = targets.get(e.ref)
+                if not pid or (not network and pid != cli.handle):
+                    facts.status, obs.reason = 'incomplete', 'missing_preview'
+                    break
+            frame = Frame(event=e, db={}, preview_id=pid)
+            req = None
+            try:
+                if e.external:
+                    inject(env,e)
+                elif network:
+                    req = (obs.requests[e.retry_of-1] if e.retry_of else http.request(e, version, pid))
+                    frame.key = req['key']
+                    response = await client.post(f"/v1/sessions/{sid}/{req['route']}",
+                                                 json=req['payload'], headers={'Idempotency-Key':frame.key})
+                    frame.http, frame.body = response.status_code, response.json()
+                    if not e.retry_of:
+                        version = frame.body.get('version', version)
+                    if frame.http >= 500:
+                        facts.status = 'timeout' if frame.http == 504 else 'system_error'
+                        obs.reason = frame.body.get('code', str(frame.http))
+                else:
+                    stop = cli.send(e, frame, previous)
+                    if stop:
+                        facts.status = 'timeout' if stop == 'timeout' else 'system_error'
+                        obs.reason = stop
+            except Exception as exc:
+                facts.status = 'timeout' if isinstance(exc, TimeoutError) else 'system_error'
+                obs.reason = type(exc).__name__
+            if network:
+                await executor.wait_idle()
+                obs.requests.append(req)
+            facts.frames.append(frame)
+            try:
+                frame.db = snapshot(env.path)
+                if network and e.kind == 'message':
+                    frame.decision = http.decision(frame, previous)
+            except Exception as exc:
+                # Keep the actual response, previous frames and any available tables.
+                # Missing tables trigger the scorer's evidence block.
+                facts.status, obs.reason = 'system_error', 'capture:' + type(exc).__name__
+                break
+            if e.kind == 'message':
+                # A CLI can retain its old pending object after an unsuccessful revision.
+                # Preserve it as evidence, but don't attribute it to this turn.
+                preview = frame.body.get('preview')
+                if preview and preview['preview_id'] not in targets.values():
+                    targets[len(facts.frames)] = preview['preview_id']
+            previous = frame.db
+            if facts.status != 'completed':
+                break
+        if network:
+            obs.workers = executor.snapshot()
+            if obs.workers['active_workers'] or obs.workers['queued_requests']:
+                facts.status, obs.reason = 'system_error', 'busy_at_close'
+    return obs

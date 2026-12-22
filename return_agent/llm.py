@@ -115,13 +115,25 @@ def _normalize(response):
             item["parse_error"] = True
         tool_calls.append(item)
 
-    usage = response.usage
     return {
         "text": message.content,
         "tool_calls": tool_calls,
         "finish_reason": choice.finish_reason,
-        "usage": {
-            "prompt_tokens": getattr(usage, "prompt_tokens", None),
-            "completion_tokens": getattr(usage, "completion_tokens", None),
-        },
+        "usage": usage_fields(response.usage),
     }
+
+
+def usage_fields(usage):
+    """Retain available totals and included subsets without assuming missing details are zero."""
+    def field(obj, name):
+        return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+    result = {key: field(usage, key) for key in ("prompt_tokens", "completion_tokens")}
+    for key, group in (("total_tokens", None), ("cached_tokens", "prompt_tokens_details"),
+                       ("reasoning_tokens", "completion_tokens_details")):
+        value = field(usage, key)
+        if value is None and group:
+            value = field(field(usage, group), key)
+        if value is not None:
+            result[key] = value
+    return result

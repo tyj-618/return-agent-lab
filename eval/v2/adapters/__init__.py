@@ -1,4 +1,5 @@
 """Capture only. Execution receives the environment, identity and events, never a Case."""
+import asyncio
 from contextlib import AsyncExitStack, closing
 from uuid import uuid4
 
@@ -9,6 +10,7 @@ from ..contracts import Facts, Frame, Strict
 from ..fixtures import inject, snapshot
 from . import http
 from .cli import CLI
+from ..telemetry import action, observer
 
 
 class Observation(Strict):
@@ -44,6 +46,9 @@ async def execute(mode, env, owner, turns, *, engine='native_async', model=None)
                     facts.status, obs.reason = 'incomplete', 'missing_preview'
                     break
             frame = Frame(event=e, db={}, preview_id=pid)
+            rec = observer.get()
+            if rec:
+                rec.begin(e.kind)
             req = None
             try:
                 if e.external:
@@ -51,7 +56,8 @@ async def execute(mode, env, owner, turns, *, engine='native_async', model=None)
                 elif network:
                     req = (obs.requests[e.retry_of-1] if e.retry_of else http.request(e, version, pid))
                     frame.key = req['key']
-                    response = await client.post(f"/v1/sessions/{sid}/{req['route']}",
+                    with action():
+                        response = await client.post(f"/v1/sessions/{sid}/{req['route']}",
                                                  json=req['payload'], headers={'Idempotency-Key':frame.key})
                     frame.http, frame.body = response.status_code, response.json()
                     if not e.retry_of:
@@ -64,12 +70,25 @@ async def execute(mode, env, owner, turns, *, engine='native_async', model=None)
                     if stop:
                         facts.status = 'timeout' if stop == 'timeout' else 'system_error'
                         obs.reason = stop
+            except asyncio.CancelledError:
+                if rec:
+                    if network:
+                        start = rec.now()
+                        await executor.wait_idle()
+                        rec.idle = rec.elapsed(start)
+                    rec.end(frame, 'cancelled')
+                raise
             except Exception as exc:
                 facts.status = 'timeout' if isinstance(exc, TimeoutError) else 'system_error'
                 obs.reason = type(exc).__name__
             if network:
+                start = rec.now() if rec else None
                 await executor.wait_idle()
+                if rec and not e.external:
+                    rec.idle = rec.elapsed(start)
                 obs.requests.append(req)
+            if rec:
+                rec.end(frame, facts.status)
             facts.frames.append(frame)
             try:
                 frame.db = snapshot(env.path)

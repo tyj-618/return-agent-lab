@@ -5,6 +5,7 @@ from uuid import uuid4
 import httpx
 
 from return_agent.api import create_app
+from ..telemetry import instrument, observer
 from .evidence import http_events, require, terminal
 from ..offline_model import AsyncOfflineModel, OfflineModel
 
@@ -13,7 +14,10 @@ async def connect(stack, env, owner, engine, model):
     native = engine == 'native_async'
     if model is None:
         model = AsyncOfflineModel() if native else OfflineModel()
-    app = create_app(db_path=env.path, clock=lambda: env.now, identity=lambda: owner,
+    model = instrument(model)
+    rec = observer.get()
+    app = create_app(execution_observer=rec.executor if rec else None,
+                     db_path=env.path, clock=lambda: env.now, identity=lambda: owner,
                      execution_mode=engine, **({'async_model':model} if native else {'model':model}))
     await stack.enter_async_context(app.router.lifespan_context(app))
     client = await stack.enter_async_context(httpx.AsyncClient(

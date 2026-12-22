@@ -5,6 +5,7 @@ import json
 import platform
 import sqlite3
 import subprocess
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +17,8 @@ from .contracts import MODES, Verdict
 from .dataset import ROOT, load
 from .fixtures import database
 from .safety import SAFETY
+from .telemetry import Recorder, VERSION
+from .report import derive
 
 PROJECT = ROOT.parents[2]
 RESULTS = ROOT.parent / 'results'
@@ -123,26 +126,45 @@ async def run(root=RESULTS, cases=None):
     commit,dirty = git_state()
     hashes = provenance()
     path.mkdir(parents=True)
-    rows = []
-    with (path/'observations.jsonl').open('x', encoding='utf8') as raw:
+    started = time.monotonic()
+    rows, streams = [], {}
+    errors = 0
+    with (
+        (path/'telemetry.jsonl').open('x', encoding='utf8') as telemetry,
+        (path/'observations.jsonl').open('x', encoding='utf8') as raw,
+    ):
         for case in cases:
             for mode in MODES:
-                obs = await run_one(case, mode)
+                rec = Recorder(path.name,case.id,mode)
+                if mode in case.supported_modes:
+                    with rec:
+                        obs = await run_one(case, mode)
+                else:
+                    obs = await run_one(case, mode)
+                streams[case.id,mode] = rec.events
+                errors += len(rec.errors)
+                telemetry.writelines(map(encode,rec.events))
                 raw.write(encode(dict(case_id=case.id, mode=mode, **obs.model_dump(mode='json'))))
                 rows.append((case,mode,obs))
+    collection_ms = (time.monotonic()-started)*1000
     evaluated = [(c,m,o,judge(c,m,o)) for c,m,o in rows]
     with (path/'verdicts.jsonl').open('x',encoding='utf8') as out:
         for c,m,o,v in evaluated:
             out.write(encode(dict(case_id=c.id,mode=m,verdict=v.model_dump())))
     summary = summarize(evaluated)
-    (path/'summary.json').write_text(encode(summary),encoding='utf8')
+
     if provenance() != hashes:
         raise RuntimeError('sources changed during execution')
     metadata = dict(run_id=path.name, created_at=created.isoformat(), python=platform.python_version(),
                     sqlite=sqlite3.sqlite_version, modes=list(MODES), execution_mode='native_async',
                     model='offline_rules_v1', commit=commit, dirty=dirty, **hashes,
                     planned=len(rows), executed=summary['all']['executed'],
-                    artifacts={p.name:digest(p) for p in sorted(path.iterdir())})
+                    schema_version=VERSION, observation_errors=errors, collection_ms=collection_ms)
+    records, report = derive(evaluated,streams,metadata,summary)
+    (path/'case_metrics.jsonl').write_text(''.join(map(encode,records)),encoding='utf8')
+    (path/'summary.json').write_text(encode(summary),encoding='utf8')
+    (path/'report.md').write_text(report,encoding='utf8')
+    metadata['artifacts'] = {p.name:digest(p) for p in sorted(path.iterdir())}
     (path/'metadata.json').write_text(encode(metadata),encoding='utf8')
     return path
 

@@ -53,7 +53,7 @@ def frame_time(work, last):
     return max(action + (last['wait_idle_ms'] or 0), queue + (worker or 0))
 
 
-def check_protocol(work, start, failed):
+def check_protocol(work, start, failed, *, mock=None):
     stop = work[-1]
     step = start
     previous = None
@@ -71,10 +71,14 @@ def check_protocol(work, start, failed):
         index = item['attempt_index']
         ids = item['tool_ids']
         require(type(index) is int and 1<=index<=MAX_LLM_RETRIES+1 and isinstance(ids,list)
-                and all(isinstance(k,str) and k for k in ids) and len(set(ids))==len(ids)
-                and item['finish_reason'] is None, 'attempt fields')
-        require(item['model_name']=='offline_rules_v1' and all(item[k] is None for k in TOKENS+SUBSETS),
-                'offline model provenance')
+                and all(isinstance(k,str) and k for k in ids) and len(set(ids))==len(ids), 'attempt fields')
+        if mock is None:
+            require(item['finish_reason'] is None and item['model_name']=='offline_rules_v1'
+                    and all(item[k] is None for k in TOKENS+SUBSETS), 'offline model provenance')
+        else:
+            require(item['model_name']==mock.model and index<=mock.agent_max_retries+1
+                    and item['finish_reason'] in (None,'tool_calls','stop','length','content_filter'),
+                    'mock attempt provenance')
         state, exc = item['outcome'], item['exception']
         require(exc is None or isinstance(exc,str) and exc, 'attempt exception')
         require(item['duration_ms'] is not None and (
@@ -122,7 +126,8 @@ def check_protocol(work, start, failed):
             # Context construction or a budget check can interrupt the next retry.
             require(reason in ('llm_error','timeout') or
                     (previous['attempt_index']<=MAX_LLM_RETRIES and reason=='error'
-                     and exc in ('ContextBudgetExceeded','ContextProtocolError')), 'retry stop')
+                     and (exc in ('ContextBudgetExceeded','ContextProtocolError')
+                          or mock is not None and exc=='BudgetStop')), 'retry stop')
         elif state=='model_timeout':
             require(reason=='timeout', 'model timeout stop')
         else:
@@ -145,7 +150,7 @@ def check_protocol(work, start, failed):
                 'exception stop')
 
 
-def check_frame(mode, frame, block, start=0):
+def check_frame(mode, frame, block, start=0, *, mock=None):
     first, *work, last = block
     kind = frame.event.kind
     require(first['event_type']=='frame_started' and last['event_type']=='frame_finished'
@@ -182,8 +187,11 @@ def check_frame(mode, frame, block, start=0):
     if raw is not None:
         require(len(raw)==len(tools),'tool count')
         for a,b in zip(raw,tools):
+            expected = outcome(a['category'],a['code'])
+            if mock and network and a['code']=='INVALID_TOOL_CALL' and a['name']=='submit_return_request':
+                expected = 'forbidden'
             require(all(a[k]==b[k] for k in ('name','category','code'))
-                    and b['outcome']==outcome(a['category'],a['code']), 'tool result')
+                    and b['outcome']==expected, 'tool result')
     for tool in tools:
         require((tool['duration_ms'] is None)==(mode=='fixed_flow'),'tool duration')
     if mode=='fixed_flow':
@@ -195,7 +203,7 @@ def check_frame(mode, frame, block, start=0):
         require(not enters or failed,'missing agent')
         return
     require((enters or failed) and work[-1]['event_type']=='agent_stop','unexpected agent')
-    check_protocol(work, start, failed)
+    check_protocol(work, start, failed, mock=mock)
     if not failed and message:
         batches = [[t['id'] for t in msg.get('tool_calls') or []]
                    for msg in messages if msg['role']=='assistant']
@@ -204,10 +212,14 @@ def check_frame(mode, frame, block, start=0):
 
 
 def validate(path, meta, rows):
+    lines = path.read_text(encoding='utf8').splitlines()
+    return check_streams(map(json.loads,lines),meta,rows)
+
+
+def check_streams(events, meta, rows, *, mock=None):
     streams = {(c.id,m):[] for c,m,_,_ in rows}
     require(meta['schema_version']==VERSION and meta['observation_errors']==0,'incomplete telemetry')
-    for line in path.read_text(encoding='utf8').splitlines():
-        e = json.loads(line)
+    for e in events:
         kind = e['event_type']
         require(kind in FIELDS and set(e)==COMMON.union(FIELDS[kind].split()),'event fields')
         require(type(e['event_index']) is int and type(e['frame_index']) is int,'event indices')
@@ -245,7 +257,7 @@ def validate(path, meta, rows):
             if o.facts.status in ('completed','incomplete') or i<len(frames):
                 require(seq[pos-1]['status']=='completed','inconsistent frame status')
             block = seq[start:pos]
-            check_frame(m,frame,block,step)
+            check_frame(m,frame,block,step,mock=mock)
             spans.append(frame_time(block[1:-1],block[-1]))
             if m=='legacy_agent' and block[-2]['event_type']=='agent_stop':
                 step = block[-2]['step']

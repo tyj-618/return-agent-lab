@@ -1,0 +1,173 @@
+"""One exclusive local writer. Every dispatch decision survives a process exit."""
+import fcntl
+import json
+import os
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from ..runner import encode, git_state
+from .budget import admit, charge, reserve_limit
+from .config import Config, digest
+
+
+class Busy(RuntimeError):
+    pass
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def persist(path, data):
+    # Same filesystem, durable replace. Lock the directory, not the replaced file.
+    with tempfile.NamedTemporaryFile('w',dir=path.parent,encoding='utf8',delete=False) as f:
+        try:
+            f.write(encode(dict(data=data,sha256=digest(data))))
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name,path)
+            fd = os.open(path.parent,os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def read(path):
+    item = json.loads((Path(path)/'raw.json').read_bytes())
+    if digest(item['data'])!=item['sha256']:
+        raise ValueError('ledger checksum')
+    return item['data']
+
+
+def settlement(c,result):
+    if result['category']=='limited':
+        return '0'  # Only the closed mock's explicit non-billable rejection.
+    if result['category']!='success':
+        return None
+    amount = charge(c,result['usage'])
+    return None if amount is None else str(amount)
+
+
+class Ledger:
+    def __init__(self,path,approved,resume=False,crash=None):
+        self.path,self.plan,self.resume = Path(path),approved,resume
+        self.c = Config.model_validate_json(encode(approved['config']))
+        self.crash = crash
+        self.broken = False
+        self.row = None
+
+    def __enter__(self):
+        if not self.resume:
+            self.path.mkdir(parents=True)
+        self.fd = os.open(self.path,os.O_RDONLY)
+        try:
+            try:
+                fcntl.flock(self.fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Busy('already executing') from None
+            if self.resume:
+                self.data = read(self.path)
+                if self.data['plan']!=self.plan:
+                    raise ValueError('changed plan')
+                from .review import audit
+                audit(self.data)
+            else:
+                commit,dirty = git_state()
+                rows = [dict(x,status='planned' if x['supported'] else 'unsupported',
+                             started_at=None,finished_at=None,events=[],observation=None,failure=None)
+                        for x in self.plan['items']]
+                self.data = dict(run_id=uuid4().hex,plan=self.plan,commit=commit,dirty=dirty,
+                                 rows=rows,calls=[],created_at=now())
+                self.save()
+            return self
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    def __exit__(self,*args):
+        os.close(self.fd)
+        self.fd = None
+
+    @property
+    def calls(self):
+        return self.data['calls']
+
+    def save(self):
+        if self.broken or self.fd is None:
+            raise OSError('inactive ledger')
+        self.broken = True
+        # Cross-reference even unfinished attempts before a frame exists.
+        self.data['dispatches'] = [dict(id=x['id'],row=x['row'],sent=x['sent_at'],
+                                       params=digest(x.get('params'))) for x in self.calls]
+        persist(self.path/'raw.json',self.data)
+        self.broken = False
+
+    def checkpoint(self,point):
+        if self.crash==point:
+            raise KeyboardInterrupt()
+
+    def reserve(self,key,fields):
+        for x in self.calls:
+            if x['id']==key:
+                if any(x[k]!=v for k,v in fields.items()):
+                    raise ValueError('reservation conflict')
+                return x
+        admit(self.c,self.calls)
+        if self.row is None or self.row['status']!='running':
+            raise ValueError('no active combination')
+        x = dict(id=key,row=self.data['rows'].index(self.row),status='reserved',
+                 started_at=now(),sent_at=None,finished_at=None,result=None,
+                 reserved_cost=str(reserve_limit(self.c)),known_cost=None,**fields)
+        self.calls.append(x)
+        self.save()
+        self.checkpoint('reserved')
+        return x
+
+    def send(self,x):
+        if x is not self.calls[-1] or x['status']!='reserved':
+            raise ValueError('repeat dispatch')
+        admit(self.c,self.calls[:-1])
+        if x['reserved_cost']!=str(reserve_limit(self.c)):
+            raise ValueError('changed reservation')
+        x.update(status='sent',sent_at=now())
+        self.save()
+        self.checkpoint('sent')
+
+    def settle(self,key,result):
+        x = next(x for x in self.calls if x['id']==key)
+        if x['result'] is not None:
+            if encode(result)!=encode(x['result']):
+                raise ValueError('settlement conflict')
+            return
+        if x['status']!='sent':
+            raise ValueError('unbound settlement')
+        self.checkpoint('before_settle')
+        value = settlement(self.c,result)
+        x.update(status='uncertain' if value is None else 'settled',known_cost=value,
+                 result=result,finished_at=now())
+        self.save()
+
+    def recover(self):
+        for i,row in enumerate(self.data['rows']):
+            if row['status']!='running':
+                continue
+            sent = False
+            for x in self.calls:
+                if x['row']!=i:
+                    continue
+                if x['status']=='reserved':
+                    x.update(status='released',finished_at=now())
+                elif x['status']!='released':
+                    sent = True
+                    if x['status']=='sent':
+                        x.update(status='uncertain',finished_at=now())
+            if sent:
+                row.update(status='interrupted',finished_at=now(),failure='lost_worker')
+            else:
+                row.update(status='planned',started_at=None)
+            self.save()

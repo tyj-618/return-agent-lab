@@ -1,12 +1,17 @@
 """Re-score sealed observations without starting an app, model or database."""
 import argparse
 import json
+import re
+from datetime import datetime
 from pathlib import Path
 
 from .adapters import Observation, http
 from .adapters.evidence import terminal, verify
 from .contracts import MODES
 from .dataset import load
+from .report import derive
+from .metrics import distribution
+from .verify_events import validate
 from .runner import digest, encode, judge, provenance, summarize
 
 
@@ -69,7 +74,7 @@ def check_evidence(key, facts):
         previous = frame.db
 
 
-def replay(path, cases=None):
+def _derive(path, cases):
     path = Path(path)
     meta = json.loads((path/'metadata.json').read_bytes())
     plan = {(c.id,m):c for c in (load() if cases is None else cases) for m in MODES}
@@ -79,7 +84,7 @@ def replay(path, cases=None):
             and meta['execution_mode']=='native_async' and meta['model']=='offline_rules_v1',
             'plan mismatch')
     observations = records(path/'observations.jsonl',plan)
-    results = records(path/'verdicts.jsonl',plan)
+    verdicts = []
     rows = []
     for key,c in plan.items():
         obs = Observation.model_validate(observations[key])
@@ -88,17 +93,51 @@ def replay(path, cases=None):
         if obs.facts:
             check_evidence(key,obs.facts)
         verdict = judge(c,key[1],obs)
-        require(encode(results[key])==encode({'verdict':verdict.model_dump()}),f'verdict mismatch {key}')
+        verdicts.append(encode(dict(case_id=c.id,mode=key[1],verdict=verdict.model_dump())))
         rows.append((c,key[1],obs,verdict))
     summary = summarize(rows)
     require(meta['executed']==summary['all']['executed'], 'execution count')
-    require(encode(summary)==encode(json.loads((path/'summary.json').read_bytes())), 'summary mismatch')
-    for name in ('observations.jsonl','verdicts.jsonl','summary.json'):
+    for name in ('observations.jsonl','telemetry.jsonl'):
         require(digest(path/name)==meta['artifacts'][name],name+' checksum mismatch')
+    require(re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}',meta['run_id'])
+            and (meta['commit'] is None or re.fullmatch('[0-9a-f]{40}',meta['commit']))
+            and (meta['dirty'] is None or type(meta['dirty']) is bool)
+            and all(re.fullmatch(r'[0-9.]+',meta[k]) for k in ('python','sqlite'))
+            and datetime.fromisoformat(meta['created_at']).isoformat()==meta['created_at'],
+            'invalid run metadata')
+    require(distribution([meta['collection_ms']])['samples']==1,'collection time')
+    streams = validate(path/'telemetry.jsonl', meta, rows)
+    metrics, report = derive(rows,streams,meta,summary)
+    return meta, summary, {'verdicts.jsonl':''.join(verdicts),
+                           'case_metrics.jsonl':''.join(map(encode,metrics)),
+                           'summary.json':encode(summary),'report.md':report}
+
+
+def replay(path, cases=None):
+    try:
+        meta, summary, files = _derive(path,cases)
+        for name, content in files.items():
+            p = Path(path)/name
+            require(p.read_bytes()==content.encode('utf8'),name+' mismatch')
+            require(digest(p)==meta['artifacts'][name],name+' checksum mismatch')
+        return summary
+    except (KeyError,TypeError,IndexError,AttributeError,OSError) as exc:
+        raise ValueError('invalid evidence') from exc
+
+
+def rebuild(path, output, cases=None):
+    _, summary, files = _derive(path,cases)
+    dest = Path(output)
+    dest.mkdir(parents=True)
+    for name,content in files.items():
+        (dest/name).write_bytes(content.encode('utf8'))
     return summary
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('directory',type=Path)
-    print(replay(parser.parse_args().directory)['all'])
+    parser.add_argument('--output',type=Path,help='rebuild derivatives into a new directory')
+    args = parser.parse_args()
+    result = rebuild(args.directory,args.output) if args.output else replay(args.directory)
+    print(result['all'])

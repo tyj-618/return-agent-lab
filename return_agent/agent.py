@@ -9,6 +9,7 @@ from . import store, tools
 from .config import CONFIRMATION_TTL_MINUTES
 from .llm import LLMError
 from .tool_schemas import TOOL_SCHEMAS
+from .trace import observed
 
 MAX_TURNS = 8
 MAX_TOOL_CALLS = 10
@@ -152,6 +153,7 @@ class Agent:
         self.pending_plan = None
         self.confirmation_id = None
 
+    @observed("agent")
     def run(self, user_message):
         steps = self._steps(user_message)
         outcome = None
@@ -300,6 +302,7 @@ class Agent:
             )
             return response, None, None
 
+    @observed("tool")
     def _execute(self, call, *, connection=None):
         conn = self.conn if connection is None else connection
         name = call.get("name")

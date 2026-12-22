@@ -7,6 +7,7 @@ from return_agent.session import ChatSession
 from return_agent.trace import Tracer
 from ..offline_model import OfflineModel
 from .evidence import terminal
+from ..telemetry import action, instrument, observer, outcome
 
 
 class Capture(Tracer):
@@ -28,7 +29,7 @@ class CLI:
         if mode == 'fixed_flow':
             self.session = FixedFlow(db, owner)
         else:
-            self.agent = Agent(model if model is not None else OfflineModel(), db, owner, self.trace)
+            self.agent = Agent(instrument(model if model is not None else OfflineModel()), db, owner, self.trace)
             self.session = ChatSession(self.agent)
         self.plan = self.handle = None
 
@@ -38,7 +39,16 @@ class CLI:
         stream = self.trace.events if self.agent else self.session.events
         start = len(stream)
         self.trace.stop_reason = None
-        result = self.session.handle(text)
+        try:
+            with action():
+                result = self.session.handle(text)
+        finally:
+            rec = observer.get()
+            if rec and not self.agent:
+                for e in stream[start:]:
+                    rec.emit('tool_call', name=e['name'], category=e['category'], code=e['code'],
+                             outcome=outcome(e['category'], e['code']), tool_call_id=None,
+                             step=None, duration_ms=None, exception=None)
         body = frame.body
         body.update(reply=result['text'], kind=result['kind'])
         if 'hint' in result:

@@ -10,7 +10,7 @@ from . import store
 from .agent import Agent, ModelCall
 from .context import ContextBudgetExceeded, ContextBuilder
 from .tool_schemas import TOOL_SCHEMAS
-from .trace import Tracer
+from .trace import Tracer, observed
 
 READ_TOOLS = frozenset({"query_orders", "get_return_policy", "preview_return_request"})
 PROMPT = (
@@ -58,6 +58,7 @@ class PreviewAgent(Agent):
         self._record_context(window.stats)
         return window.messages, window.tools
 
+    @observed("agent")
     async def run_async(self, user_message, connect, blocking):
         steps = self._steps(user_message)
         outcome = None

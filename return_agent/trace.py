@@ -1,6 +1,9 @@
 import json
 import os
+from contextvars import ContextVar
 from datetime import datetime, timezone
+from functools import wraps
+from inspect import iscoroutinefunction
 
 MAX_TEXT_CHARS = 2000
 
@@ -62,3 +65,32 @@ class Tracer:
     def close(self):
         if not self._file.closed:
             self._file.close()
+
+
+# Optional, task-local instrumentation. No evaluation imports or global event log.
+observer = ContextVar("execution_observer", default=None)
+
+
+def observed(kind):
+    def decorate(func):
+        @wraps(func)
+        def sync(agent, *args, **kwargs):
+            target = observer.get()
+            if target is None:
+                return func(agent, *args, **kwargs)
+            call = args[0] if args else kwargs.get('call')
+            with target.span(kind, agent, call if kind == 'tool' else None) as span:
+                span.result = func(agent, *args, **kwargs)
+                return span.result
+
+        @wraps(func)
+        async def native(agent, *args, **kwargs):
+            target = observer.get()
+            if target is None:
+                return await func(agent, *args, **kwargs)
+            with target.span(kind, agent) as span:
+                span.result = await func(agent, *args, **kwargs)
+                return span.result
+
+        return native if iscoroutinefunction(func) else sync
+    return decorate

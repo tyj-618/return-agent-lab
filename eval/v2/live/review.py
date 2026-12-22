@@ -1,0 +1,236 @@
+"""Pure verification and deterministic projections of a mock ledger."""
+import re
+from collections import Counter
+from datetime import datetime
+
+from ..adapters import Observation
+from ..dataset import load
+from ..metrics import distribution, performance, usage
+from ..replay import check_http, check_evidence, require
+from ..runner import judge, safety, encode
+from ..telemetry import TOKENS, SUBSETS, VERSION
+from ..verify_events import check_streams, contains
+from .budget import exhausted, admit, balance, BudgetStop, reserve_limit
+from .config import Config, plan, digest
+from .ledger import settlement
+from .models import mock_usage, scenario
+
+
+def outcome(obs, denied, money):
+    if money['uncertain_requests']:
+        return 'uncertain','unsettled'
+    if denied:
+        return 'budget_exhausted','budget_exhausted'
+    if obs.facts.status in ('system_error','timeout'):
+        return 'failed',obs.facts.status
+    return 'completed',None
+
+
+def timestamp(value):
+    return isinstance(value,str) and datetime.fromisoformat(value).tzinfo is not None
+
+
+def check_call(c,x,script,n):
+    p = x['params']
+    require(timestamp(x['started_at']) and x['reserved_cost']==str(reserve_limit(c))
+            and all(type(x[k]) is int and x[k]>0 for k in ('step','attempt_index','frame_index'))
+            and x['attempt_index']<=c.agent_max_retries+1,'reservation')
+    require(all(type(p[k]) is int for k in ('max_tokens','max_retries','message_count'))
+            and type(p['temperature']) is float and type(p['timeout']) in (float,int)
+            and p['model']==c.model and p['provider']==c.provider and p['max_tokens']==c.max_output_tokens
+            and p['temperature']==c.temperature and p['max_retries']==0
+            and 0<p['timeout']<=c.request_timeout and p['message_count']>0
+            and all(re.fullmatch('[a-f0-9]{64}',p[k]) for k in ('body_hash','tools_hash','prompt_hash')),
+            'SDK parameters')
+    state, r = x['status'], x['result']
+    sent = state not in ('reserved','released')
+    done = state not in ('reserved','sent')
+    require((timestamp(x['sent_at']) if sent else x['sent_at'] is None)
+            and (timestamp(x['finished_at']) if done else x['finished_at'] is None),'call timestamps')
+    if r is None:
+        require(state in ('reserved','sent','released','uncertain') and x['known_cost'] is None,
+                'missing settlement')
+        return
+    kind = scenario(script,n)
+    category = {'cancel':'cancelled','timeout':'timeout','disconnect':'disconnect',
+                'limited':'limited','error':'error'}.get(kind,'success')
+    ok = category=='success'
+    require(r['category']==category and r['request_id']==(f'mock-{n}' if ok else None)
+            and r['response_model']==(c.model if ok else None)
+            and r['version']==('synthetic-v1' if ok else None)
+            and r['finish_reason']==(('tool_calls' if r['tool_ids'] else 'stop') if ok else None)
+            and encode(r['usage'])==encode(mock_usage(script,n) if ok else None)
+            and distribution([r['latency_ms']])['samples']==1,'mock response')
+    value = settlement(c,r)
+    require(state==('uncertain' if value is None else 'settled') and x['known_cost']==value,
+            'charge mismatch')
+
+
+def check_attempt(event,x):
+    r = x['result']
+    require(r and event.pop('request_attempt_id')==x['id']
+            and all(x[k]==event[k] for k in ('step','frame_index','attempt_index'))
+            and all(r[k]==event[k] for k in ('finish_reason','tool_ids'))
+            and all(encode(event[k])==encode((r['usage'] or {}).get(k)) for k in TOKENS+SUBSETS),'attempt binding')
+    errors = {'success':None,'limited':'LLMError','timeout':'TimeoutError',
+              'error':'RuntimeError','disconnect':'ConnectionError','cancelled':'CancelledError'}
+    require(event['exception']==errors[r['category']],'attempt category')
+    contains(event['duration_ms'],[r['latency_ms']],'SDK duration')
+
+
+def request_usage(rows, calls, money, observed):
+    """Reduce verified unique dispatches once, even before the row checkpoint."""
+    samples = []
+    unobserved = 0
+    for call in calls:
+        if call['sent_at'] is None:
+            continue
+        if rows[call['row']]['status'] in ('running', 'interrupted'):
+            unobserved += 1
+        fields = (call['result'] or {}).get('usage') or {}
+        samples.append({k: fields.get(k) for k in TOKENS + SUBSETS})
+
+    stats = usage(samples)
+    require(stats['calls'] == money['requests'] == observed + unobserved, 'request coverage')
+    # R09-A counts partial samples among missing. Here the three counts are
+    # disjoint. Money comes only from the independently validated settlements.
+    stats['missing_usage_calls'] -= stats['partial_usage_calls']
+    for key in ('pricing', 'unsupported_price_calls', 'cost'):
+        del stats[key]
+    stats.update(observed_calls=observed, unobserved_calls=unobserved,
+                 known_cost=money['known_cost'], reserved_cost=money['reserved_cost'],
+                 total_cost=money['total_cost'])
+    return stats
+
+
+def audit(data):
+    try:
+        return derive(data)
+    except (KeyError,TypeError,IndexError,AttributeError,BudgetStop) as exc:
+        raise ValueError('invalid mock ledger') from exc
+
+
+def derive(data):
+    p = data['plan']
+    c = Config.model_validate_json(encode(p['config']))
+    require(not p['reasons'] and encode(p)==encode(plan(c,p['script'])),'plan or source')
+    require((data['commit'] is None and data['dirty'] is None)
+            or (isinstance(data['commit'],str) and re.fullmatch('[0-9a-f]{40}',data['commit'])
+                and type(data['dirty']) is bool),'source metadata')
+    rows, calls = data['rows'], data['calls']
+    require(len(rows)==len(p['items']) and re.fullmatch('[a-f0-9]{32}',data['run_id'])
+            and timestamp(data['created_at']),'run identity')
+    require(encode(data['dispatches'])==encode([
+        dict(id=x['id'],row=x['row'],sent=x['sent_at'],params=digest(x['params']))
+        for x in calls]),'dispatch index')
+    by_row = [[] for _ in rows]
+    ids = set()
+    n = 0
+    for j,x in enumerate(calls):
+        i = x['row']
+        require(type(i) is int and 0<=i<len(rows) and (not j or i>=calls[j-1]['row'])
+                and re.fullmatch('[a-f0-9]{32}',x['id']) and x['id'] not in ids,'attempt identity')
+        ids.add(x['id'])
+        admit(c,calls[:j])
+        n += x['sent_at'] is not None
+        check_call(c,x,p['script'],n)
+        by_row[i].append(x)
+
+    cases = {case.id:case for case in load()}
+    judged, lines, metrics = [], [], []
+    stopped = False
+    for row,item,attempts in zip(rows,p['items'],by_row):
+        state, mode = row['status'], item['mode']
+        events = [e.copy() for e in row['events']]
+        sent = [x for x in attempts if x['sent_at']]
+        require(encode({k:row[k] for k in item})==encode(item)
+                and (state!='unsupported')==item['supported']
+                and (not attempts or mode!='fixed_flow'),'row identity')
+        started = state not in ('planned','unsupported')
+        require((timestamp(row['started_at']) if started else row['started_at'] is None)
+                and (timestamp(row['finished_at']) if started and state!='running'
+                     else row['finished_at'] is None),'row timestamps')
+        require(not stopped or not started,'execution after stop')
+        require((item['supported'] or not attempts) and (started or all(
+            x['status']=='released' for x in attempts)), 'unplanned attempt')
+        stopped |= state in ('planned','running','budget_exhausted','uncertain') or bool(
+            balance(c,sent)['uncertain_requests'])
+        v = None
+        if state in ('planned','unsupported','running','interrupted'):
+            require(not events and row['observation'] is None and (started or not sent)
+                    and (state=='running' or all(x['status'] not in ('reserved','sent') for x in attempts))
+                    and (state!='interrupted' or sent)
+                    and row['failure']==('lost_worker' if state=='interrupted' else None),'partial row')
+        else:
+            case = cases[item['case_id']]
+            obs = Observation.model_validate(row['observation'])
+            require(events and obs.facts and obs.facts.owner==case.current_user_id and
+                    [f.event for f in obs.facts.frames]==list(case.turns[:len(obs.facts.frames)]),
+                    'case evidence')
+            if mode=='http_agent':
+                check_http(obs)
+            check_evidence((case.id,mode),obs.facts)
+            v = judge(case,mode,obs)
+            models = [e for e in events if e['event_type']=='model_attempt']
+            require(len(models)==len(sent) and all(x['status'] not in ('reserved','sent') for x in attempts),
+                    'attempt count')
+            for event,x in zip(models,sent):
+                check_attempt(event,x)
+            denied = any(e.get('exception')=='BudgetStop' for e in events)
+            if denied:
+                try:
+                    admit(c,[x for x in calls if x['row']<=rows.index(row)])
+                except BudgetStop:
+                    pass
+                else:
+                    raise ValueError('false denial')
+            require((state,row['failure'])==outcome(obs,denied,balance(c,sent)),'execution outcome')
+            entry = (case,mode,obs,v)
+            meta = dict(schema_version=VERSION,run_id=data['run_id'],observation_errors=0,
+                        collection_ms=events[-1]['duration_ms'])
+            check_streams(events,meta,[entry],mock=c)
+            judged.append(entry)
+        lines.append(encode(dict(item,status=state,verdict=v.model_dump() if v else None)))
+        metrics.append(dict(status=v.status if v else state,events=events,
+                            duration_ms=events[-1]['duration_ms'] if events else None))
+    counts = Counter(row['status'] for row in rows)
+    money = balance(c,calls)
+    status = ('uncertain' if money['uncertain_requests'] else
+              next((s for s in ('running','budget_exhausted','interrupted','planned','failed')
+                    if counts[s]),'completed'))
+    pending = next((r for r in rows if r['status']=='planned'),None)
+    if (status=='planned' and pending['mode']!='fixed_flow'
+            and exhausted(c,calls)):
+        status = 'budget_exhausted'
+    perf = performance(metrics)
+    observed = perf['usage']
+    requests = request_usage(rows, calls, money, observed['calls'])
+    summary = dict(source='mock',run_id=data['run_id'],plan_hash=p['plan_hash'],status=status,
+                   planned=len(rows),supported=perf['supported'],started=perf['supported']-counts['planned'],
+                   completed=counts['completed'],failed=counts['failed'],interrupted=counts['interrupted'],
+                   budget_skipped=counts['planned'] if status=='budget_exhausted' else 0,
+                   passed=perf['passed'],usage_coverage=requests['coverage'],request_usage=requests,
+                   reserved_attempts=len(calls),pending_reservations=sum(
+                       x['status']=='reserved' for x in calls),
+                   request_outcomes=dict(Counter(x['result']['category'] if x['result'] else 'unknown'
+                                                 for x in calls if x['sent_at'])),
+                   outcomes=dict(counts),performance=perf,safety=safety(judged),**money)
+    report = '# R09-B1 · Mock only · TEST\n\n'
+    report += ''.join(f'- {k} {v}\n' for k,v in summary.items() if not isinstance(v,dict))
+    report += f"""
+## 全运行请求用量（账本）
+
+已发送 {requests['calls']} 次，完整 {requests['complete_usage_calls']} 次，部分 {requests['partial_usage_calls']} 次，缺失 {requests['missing_usage_calls']} 次，完整覆盖率 {requests['coverage']}。
+已知输入 {requests['known_prompt_tokens']}，已知输出 {requests['known_completion_tokens']}，已知总计 {requests['known_total_tokens']}，完整总量 {requests['total_tokens']} Token。
+特殊用量 {encode(requests['special_usage'])}
+已知费用 {money['known_cost']} TEST，未结预留 {money['reserved_cost']} TEST，完整费用 {money['total_cost']} TEST。
+
+## 业务性能样本（已保存观测）
+
+已绑定模型尝试 {observed['calls']} 次，完整总量 {observed['total_tokens']} Token。
+缺少完整观测的已发送请求 {requests['unobserved_calls']} 次。运行中或中断的组合可能已发送甚至已结算，但尚未保存业务观测。两组统计不可相加。
+"""
+    report += f"\n业务通过 {perf['passed']}/{perf['supported']}，请求结果 {encode(summary['request_outcomes'])}"
+    report += f"\n观察范围内安全统计 {encode(summary['safety'])}"
+    report += '\n分母含全部支持组合。None 表示未知或无样本。合成计价，不代表真实账单。\n'
+    return summary, {'verdicts.jsonl':''.join(lines),'summary.json':encode(summary),'report.md':report}

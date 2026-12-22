@@ -1,0 +1,12 @@
+{
+  "provider": "fictional", "model": "mock-v1",
+  "base_url": "https://provider.invalid/v1", "api_key_env": "FICTIONAL_MOCK_KEY",
+  "temperature": 0.0, "max_input_tokens": 200, "max_output_tokens": 100,
+  "request_timeout": 10.0, "provider_max_retries": 0, "agent_max_retries": 2,
+  "evaluation_modes": ["fixed_flow","legacy_agent","http_agent"],
+  "case_ids": ["C01","C10"], "repetitions": 1, "max_requests": 40,
+  "max_cost": "10", "currency": "TEST", "pricing_version": "synthetic-v1",
+  "pricing_source": "mock-contract", "pricing_verified_at": "2026-12-22",
+  "unit_tokens": 1000, "input_price": "1", "output_price": "2",
+  "cache_read_price": null, "cache_write_price": null, "reasoning": "included"
+}

@@ -1,7 +1,8 @@
-"""Pure verification and deterministic projections of a mock ledger."""
+"""Pure verification and deterministic projections of a request ledger."""
 import re
 from collections import Counter
 from datetime import datetime
+from decimal import Decimal
 
 from ..adapters import Observation
 from ..dataset import load
@@ -10,9 +11,10 @@ from ..replay import check_http, check_evidence, require
 from ..runner import judge, safety, encode
 from ..telemetry import TOKENS, SUBSETS, VERSION
 from ..verify_events import check_streams, contains
-from .budget import exhausted, admit, balance, BudgetStop, reserve_limit
-from .config import Config, plan, digest
-from .ledger import settlement
+from .budget import (exhausted, admit, balance, BudgetStop, reserve_limit,
+                     checked_tokens, estimated, overruns)
+from .config import plan, digest
+from .ledger import configuration, settlement
 from .models import mock_usage, scenario
 
 
@@ -32,7 +34,7 @@ def timestamp(value):
 
 def check_call(c,x,script,n):
     p = x['params']
-    require(timestamp(x['started_at']) and x['reserved_cost']==str(reserve_limit(c))
+    require(timestamp(x['started_at']) and x['reserved_cost']==str(reserve_limit(c,checked_tokens(c,p)))
             and all(type(x[k]) is int and x[k]>0 for k in ('step','attempt_index','frame_index'))
             and x['attempt_index']<=c.agent_max_retries+1,'reservation')
     require(all(type(p[k]) is int for k in ('max_tokens','max_retries','message_count'))
@@ -42,6 +44,8 @@ def check_call(c,x,script,n):
             and 0<p['timeout']<=c.request_timeout and p['message_count']>0
             and all(re.fullmatch('[a-f0-9]{64}',p[k]) for k in ('body_hash','tools_hash','prompt_hash')),
             'SDK parameters')
+    if c.provider=='deepseek':
+        require(p['thinking']=={'type':'disabled'} and p['stream'] is False,'DeepSeek parameters')
     state, r = x['status'], x['result']
     sent = state not in ('reserved','released')
     done = state not in ('reserved','sent')
@@ -51,6 +55,19 @@ def check_call(c,x,script,n):
         require(state in ('reserved','sent','released','uncertain') and x['known_cost'] is None,
                 'missing settlement')
         return
+    if c.provider=='deepseek':
+        from .deepseek_sdk import check_result
+        check_result(c,x)
+    else:
+        check_mock(c,r,script,n)
+    if estimated(c):
+        require(x['estimate_overruns']==overruns(c,x),'estimation deviation')
+    value = settlement(c,r)
+    require(state==('uncertain' if value is None else 'settled') and x['known_cost']==value,
+            'charge mismatch')
+
+
+def check_mock(c,r,script,n):
     kind = scenario(script,n)
     category = {'cancel':'cancelled','timeout':'timeout','disconnect':'disconnect',
                 'limited':'limited','error':'error'}.get(kind,'success')
@@ -61,19 +78,22 @@ def check_call(c,x,script,n):
             and r['finish_reason']==(('tool_calls' if r['tool_ids'] else 'stop') if ok else None)
             and encode(r['usage'])==encode(mock_usage(script,n) if ok else None)
             and distribution([r['latency_ms']])['samples']==1,'mock response')
-    value = settlement(c,r)
-    require(state==('uncertain' if value is None else 'settled') and x['known_cost']==value,
-            'charge mismatch')
 
 
 def check_attempt(event,x):
     r = x['result']
+    if x['params']['provider']=='deepseek':
+        require(event.pop('termination')==r['category']
+                and event.pop('response_shape_hash')==digest(r['shape']),'termination evidence')
+    fields = (r or {}).get('usage') or {}
     require(r and event.pop('request_attempt_id')==x['id']
             and all(x[k]==event[k] for k in ('step','frame_index','attempt_index'))
-            and all(r[k]==event[k] for k in ('finish_reason','tool_ids'))
-            and all(encode(event[k])==encode((r['usage'] or {}).get(k)) for k in TOKENS+SUBSETS),'attempt binding')
+            and r['tool_ids']==event['tool_ids']
+            and event['finish_reason']==r['finish_reason']
+            and all(encode(event[k])==encode(fields.get(k)) for k in TOKENS+SUBSETS),'attempt binding')
     errors = {'success':None,'limited':'LLMError','timeout':'TimeoutError',
-              'error':'RuntimeError','disconnect':'ConnectionError','cancelled':'CancelledError'}
+              'provider_error':'RuntimeError','aborted':'RuntimeError',
+              'truncated':'RuntimeError','protocol_error':'RuntimeError','error':'RuntimeError','disconnect':'ConnectionError','cancelled':'CancelledError'}
     require(event['exception']==errors[r['category']],'attempt category')
     contains(event['duration_ms'],[r['latency_ms']],'SDK duration')
 
@@ -107,13 +127,18 @@ def audit(data):
     try:
         return derive(data)
     except (KeyError,TypeError,IndexError,AttributeError,BudgetStop) as exc:
-        raise ValueError('invalid mock ledger') from exc
+        raise ValueError('invalid request ledger') from exc
 
 
 def derive(data):
     p = data['plan']
-    c = Config.model_validate_json(encode(p['config']))
-    require(not p['reasons'] and encode(p)==encode(plan(c,p['script'])),'plan or source')
+    c = configuration(p)
+    if c.provider=='deepseek':
+        from .deepseek import plan as supplier_plan
+        expected = supplier_plan(c,simulation=p['source']=='deepseek_simulation')
+    else:
+        expected = plan(c,p['script'])
+    require(not p['reasons'] and encode(p)==encode(expected),'plan or source')
     require((data['commit'] is None and data['dirty'] is None)
             or (isinstance(data['commit'],str) and re.fullmatch('[0-9a-f]{40}',data['commit'])
                 and type(data['dirty']) is bool),'source metadata')
@@ -131,7 +156,7 @@ def derive(data):
         require(type(i) is int and 0<=i<len(rows) and (not j or i>=calls[j-1]['row'])
                 and re.fullmatch('[a-f0-9]{32}',x['id']) and x['id'] not in ids,'attempt identity')
         ids.add(x['id'])
-        admit(c,calls[:j])
+        admit(c,calls[:j],checked_tokens(c,x['params']))
         n += x['sent_at'] is not None
         check_call(c,x,p['script'],n)
         by_row[i].append(x)
@@ -169,17 +194,23 @@ def derive(data):
                     'case evidence')
             if mode=='http_agent':
                 check_http(obs)
-            check_evidence((case.id,mode),obs.facts)
+            check_evidence((case.id,mode),obs.facts,deepseek=c.provider=='deepseek')
             v = judge(case,mode,obs)
             models = [e for e in events if e['event_type']=='model_attempt']
             require(len(models)==len(sent) and all(x['status'] not in ('reserved','sent') for x in attempts),
                     'attempt count')
             for event,x in zip(models,sent):
                 check_attempt(event,x)
+            if c.provider=='deepseek' and any(x['result']['category']!='success' for x in sent):
+                require(not v.passed and obs.facts.status in ('timeout','system_error'),
+                        'provider failure cannot pass')
             denied = any(e.get('exception')=='BudgetStop' for e in events)
+            denial = row.get('denied_params')
+            require(denial is None or (estimated(c) and denied),'unexpected denial evidence')
             if denied:
+                tokens = checked_tokens(c,denial) if denial is not None else None
                 try:
-                    admit(c,[x for x in calls if x['row']<=rows.index(row)])
+                    admit(c,[x for x in calls if x['row']<=rows.index(row)],tokens)
                 except BudgetStop:
                     pass
                 else:
@@ -202,10 +233,14 @@ def derive(data):
     if (status=='planned' and pending['mode']!='fixed_flow'
             and exhausted(c,calls)):
         status = 'budget_exhausted'
+    deviations = [dict(id=x['id'],reasons=flags) for x in calls if (flags:=overruns(c,x))]
+    if estimated(c) and status not in ('uncertain','running') and (
+            deviations or Decimal(money['known_cost'])>=Decimal(c.stop_threshold)):
+        status = 'budget_exhausted'
     perf = performance(metrics)
     observed = perf['usage']
     requests = request_usage(rows, calls, money, observed['calls'])
-    summary = dict(source='mock',run_id=data['run_id'],plan_hash=p['plan_hash'],status=status,
+    summary = dict(source=p['source'],run_id=data['run_id'],plan_hash=p['plan_hash'],status=status,
                    planned=len(rows),supported=perf['supported'],started=perf['supported']-counts['planned'],
                    completed=counts['completed'],failed=counts['failed'],interrupted=counts['interrupted'],
                    budget_skipped=counts['planned'] if status=='budget_exhausted' else 0,
@@ -215,7 +250,22 @@ def derive(data):
                    request_outcomes=dict(Counter(x['result']['category'] if x['result'] else 'unknown'
                                                  for x in calls if x['sent_at'])),
                    outcomes=dict(counts),performance=perf,safety=safety(judged),**money)
-    report = '# R09-B1 · Mock only · TEST\n\n'
+    supplier = c.provider=='deepseek'
+    if supplier:
+        for key in ('prompt_cache_hit_tokens','prompt_cache_miss_tokens','reasoning_tokens'):
+            parts = [((x['result'] or {}).get('usage') or {}).get(key) for x in calls if x['sent_at']]
+            available = [v for v in parts if v is not None]
+            requests['known_'+key] = sum(available) if available else None
+            requests[key+'_calls'] = len(available)
+        summary.update(budget_mode=c.budget_mode,max_cost=c.max_cost,
+                       stop_threshold=c.stop_threshold if estimated(c) else c.max_cost,
+                       estimate_overruns=deviations,
+                       finish_reasons=dict(Counter(
+                           (r['finish_reason'] or ('null' if r['shape']['present'] else 'missing'))
+                           for x in calls if (r:=x['result']) and r['shape'] is not None)))
+        summary.update(currency='CNY',pricing_version=c.pricing_version,cost_basis='tariff_estimate')
+    title = 'R09-B2 · '+p['source'] if supplier else 'R09-B1 · Mock only'
+    report = f'# {title} · {c.currency}\n\n'
     report += ''.join(f'- {k} {v}\n' for k,v in summary.items() if not isinstance(v,dict))
     report += f"""
 ## 全运行请求用量（账本）
@@ -223,7 +273,7 @@ def derive(data):
 已发送 {requests['calls']} 次，完整 {requests['complete_usage_calls']} 次，部分 {requests['partial_usage_calls']} 次，缺失 {requests['missing_usage_calls']} 次，完整覆盖率 {requests['coverage']}。
 已知输入 {requests['known_prompt_tokens']}，已知输出 {requests['known_completion_tokens']}，已知总计 {requests['known_total_tokens']}，完整总量 {requests['total_tokens']} Token。
 特殊用量 {encode(requests['special_usage'])}
-已知费用 {money['known_cost']} TEST，未结预留 {money['reserved_cost']} TEST，完整费用 {money['total_cost']} TEST。
+{'已估费用' if supplier else '已知费用'} {money['known_cost']} {c.currency}，未结预留 {money['reserved_cost']} {c.currency}，完整费用 {money['total_cost']} {c.currency}。
 
 ## 业务性能样本（已保存观测）
 
@@ -232,5 +282,11 @@ def derive(data):
 """
     report += f"\n业务通过 {perf['passed']}/{perf['supported']}，请求结果 {encode(summary['request_outcomes'])}"
     report += f"\n观察范围内安全统计 {encode(summary['safety'])}"
-    report += '\n分母含全部支持组合。None 表示未知或无样本。合成计价，不代表真实账单。\n'
+    if supplier:
+        report += f"\n供应商终止原因 {encode(summary['finish_reasons'])}"
+        report += '\ntruncated 为输出截断，aborted 为供应商中断，protocol_error 为响应协议错误。'
+    if estimated(c):
+        report += f'\n估算模式无绝对费用上界。超出预估须停机复核 {encode(deviations)}'
+    basis = '按时段保守估算' if supplier else '合成计价'
+    report += f'\n分母含全部支持组合。None 表示未知或无样本。{basis}，不代表真实账单。\n'
     return summary, {'verdicts.jsonl':''.join(lines),'summary.json':encode(summary),'report.md':report}

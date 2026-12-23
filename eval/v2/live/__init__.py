@@ -1,1 +1,1 @@
-"""B1: dry plans and isolated SDK simulations only."""
+"""Budgeted evaluation. B1 and DeepSeek have separate plans and authorizations."""

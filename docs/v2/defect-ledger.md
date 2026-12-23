@@ -275,3 +275,23 @@ R09-B1 首次本地离线测试发现，请求用尽后下一组合仍启动，�
 修复在 live/review.py 中复用 metrics.usage，按已核验的发送记录汇总 request_usage，并校验观测数量及缺口。费用仍取结算账本。严格回放和重建共用同一派生函数。保留原业务观测，不补帧、不重发、不改结算。新增 partial 合成响应验证覆盖率。
 
 tests/test_eval_v2_d044.py 验证 Legacy 首次、中间、最后结算及 HTTP 原生异步首次结算后中断，另测两轮恢复、部分与缺失用量、限流、预留、账本重建和篡改拒绝。两反例全运行分别为 150 和 600 Token，性能样本仍为无样本和 450。无法由账本恢复缺失的业务执行细节，也不能推算未返回的用量。
+
+## V2-D045 · 工具已拒绝非法 JSON，回放仍中断
+
+R09-B2 本地 MockTransport 让 C01 第一次 query_orders 的 arguments 为左花括号。Agent 拒绝并记录 INVALID_TOOL_CALL，HTTP 的证据提取再次无条件解码，test_invalid_json 报 Expecting property name enclosed in double quotes。现在仅 DeepSeek 来源且原始结果为 system / INVALID_TOOL_CALL 时保留无有效参数的失败证据。仍校验 ID、批次、结果和事件。成功工具不能借此跳过参数核验。原 Mock 及规则模型保持严格解析。
+
+## V2-D046 · 计价表序列化导致合法恢复被拒绝
+
+B2 首次结算落盘后中断，test_resume 得到 changed plan。内存费率为 tuple，JSON 读回为 list。改用一致的 JSON 数组表示，未移除计划全等或摘要校验。连续两次恢复共 4 个请求，全账本 600 Token，业务观测 450 Token，首个已发送组合保持中断。
+
+## V2-D047 · 供应商错误结束时仍执行工具
+
+B2 测试将模拟 C01 的正常工具批次附上 insufficient_system_resource。仅检查 HTTP 200 和工具结构，导致 test_error_cannot_pass 实测 2 != 0。现在在返回 Agent 前检查结束原因、拒答标记和响应模型。错误时不交付工具及成功文本，保留可验证 usage、费用未结、停止后续请求。回放分别绑定账本的失败详情和 Agent 看到的异常。反例现为 1 请求、150 Token、0 通过。以上均由离线测试发现，没有访问供应商。
+
+## V2-D048 · DeepSeek 非正常终止仍被判为业务成功
+
+第一轮外部审查发现。保留 C01 正常工具链，只改变最后文本响应的 finish_reason。两条真实 Agent 路径均经内存 MockTransport、临时 SQLite 和同一判分器运行。修复前 test_external_review 对 aborted、length、null、unknown_error 及缺失字段分别得到 2 != 0，每组 6 次、模拟估费 0.0018 CNY，旧回放接受。首次测试还复现了异常批次执行工具、空工具批次按文本完成及篡改未被拒绝。
+
+原代码只过滤若干错误名称，其他值沿用通用 SDK 文本或工具分支。现在按官方非流式协议核对终止原因与响应结构，只允许 stop 和 tool_calls 的匹配响应交付 Agent。保留原业务拒绝、判分和权限边界。供应商中断、截断、协议不符分别记录。账本与模型事件绑定终止原因、结构摘要、请求身份及用量，回放再次推导分类，并核对异常、工具顺序、业务状态和费用。
+
+复测五个反例各 0/2，正常 stop 为 2/2。每组保留 6 次、900 Token 和按返回用量估算的 0.0018 元。费用受模拟采集时段影响。恢复两次均未重发。审查包 evidence/red.txt、before 和 after 保存失败断言、原始请求与业务证据，旧版使用 history/pre-d048 回放。测试见 tests/test_eval_v2_d048.py。

@@ -1,0 +1,16 @@
+{
+  "provider": "deepseek", "model": "deepseek-flash",
+  "expected_version": "DeepSeek-V4.1-Flash-1214",
+  "base_url": "https://api.deepseek.com", "api_key_env": "DEEPSEEK_API_KEY",
+  "temperature": 0.0, "max_output_tokens": 512, "thinking": "disabled",
+  "stream": false, "request_timeout": 10.0, "parallelism": 1,
+  "provider_max_retries": 0, "agent_max_retries": 0,
+  "evaluation_modes": ["legacy_agent", "http_agent"],
+  "case_ids": ["C01","C02","C03","C05","C08","D08","D16","C10"],
+  "budget_mode": "strict", "stop_threshold": "1.50",
+  "max_estimated_input_tokens": 10000, "input_safety_factor": 1.5,
+  "repetitions": 1, "max_requests": 80, "max_cost": "2.00", "currency": "CNY",
+  "pricing_version": "flash-cny-20261223", "pricing_verified_at": "2026-12-23",
+  "pricing_source": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing",
+  "timezone": "Asia/Shanghai", "unit_tokens": 1000000
+}

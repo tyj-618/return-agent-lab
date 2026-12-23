@@ -10,7 +10,7 @@ import httpx
 from return_agent.llm import LLMError, _normalize
 from ..offline_model import decide
 from ..telemetry import Recorder
-from .budget import BudgetStop, admit
+from .budget import BudgetStop, admit, measurement
 from .config import digest
 
 FAKE = 'B1-FICTIONAL-DO-NOT-USE'
@@ -24,9 +24,20 @@ class Meter(Recorder):
         self.denied = None
 
     def record(self,kind,call,result,error,duration):
+        if kind=='model' and isinstance(error,BudgetStop):
+            self.denied = str(error)
+            return  # no dispatch, hence no model event
         super().record(kind,call,result,error,duration)
         if kind=='model':
-            self.events[-1]['request_attempt_id'] = self.book.calls[-1]['id']
+            x = self.book.calls[-1]
+            event = self.events[-1]
+            event['request_attempt_id'] = x['id']
+            if self.book.c.provider=='deepseek' and x['result']:
+                r = x['result']
+                event.update(termination=r['category'],finish_reason=r['finish_reason'],
+                             response_shape_hash=digest(r['shape']))
+                for key in ('prompt_tokens','completion_tokens','total_tokens','cached_tokens','reasoning_tokens'):
+                    event[key] = (r['usage'] or {}).get(key)
 
     @contextmanager
     def span(self,kind,agent=None,call=None):
@@ -107,19 +118,29 @@ class Client:
         number = sum(a['sent_at'] is not None for a in self.book.calls)
         return respond(request,body,self.book.plan['script'],number)
 
+    def extras(self):
+        return {}
+
+    def finalize(self,result):
+        pass
+
     @contextmanager
     def attempt(self,messages,tools,timeout):
         r = self.meter
         body = dict(messages=messages,tools=tools,model=self.model,temperature=self.c.temperature,
-                    max_tokens=self.c.max_output_tokens)
+                    max_tokens=self.c.max_output_tokens,**self.extras())
         seconds = min(timeout,self.c.request_timeout)
         params = dict(model=self.model,provider=self.c.provider,temperature=self.c.temperature,
                       max_tokens=self.c.max_output_tokens,timeout=seconds,max_retries=0,
                       body_hash=digest(body),prompt_hash=digest(messages[0]),tools_hash=digest(tools),
-                      message_count=len(messages))
+                      message_count=len(messages),**self.extras(),**measurement(self.c,body))
         n = r.attempt+1 if r.step==r.agent._step else 1
-        self.current = x = self.book.reserve(uuid4().hex,dict(step=r.agent._step,frame_index=r.index,
-                                          attempt_index=n,params=params))
+        fields = dict(step=r.agent._step,frame_index=r.index,attempt_index=n,params=params)
+        try:
+            self.current = x = self.book.reserve(uuid4().hex,fields)
+        except BudgetStop:
+            self.book.row['denied_params'] = params
+            raise
         result = dict(category='error',usage=None,request_id=None,response_model=None,
                       version=None,finish_reason=None,tool_ids=[])
         start = time.monotonic()
@@ -130,18 +151,23 @@ class Client:
             raise
         except self.sdk_errors.RateLimitError:
             result['category']='limited'
-            raise LLMError('mock limit') from None
+            raise LLMError('provider limit') from None
         except self.sdk_errors.APITimeoutError:
             result['category']='timeout'
-            raise TimeoutError('mock timeout') from None
+            raise TimeoutError('provider timeout') from None
         except self.sdk_errors.APIConnectionError:
             result['category']='disconnect'
-            raise ConnectionError('mock disconnect') from None
+            raise ConnectionError('provider disconnect') from None
         except self.sdk_errors.OpenAIError:
-            raise RuntimeError('mock failure') from None
+            raise RuntimeError('provider failure') from None
+        except Exception:
+            if self.c.provider!='deepseek':
+                raise
+            raise RuntimeError('invalid provider response') from None
         finally:
             result['latency_ms']=(time.monotonic()-start)*1000
             if x['status']=='sent' and self.book.crash!='sent':
+                self.finalize(result)
                 self.book.settle(x['id'],result)
             elif x['status']=='reserved' and not self.book.broken:
                 # A transport guard or SDK serialization failed before dispatch.

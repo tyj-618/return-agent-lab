@@ -1,4 +1,4 @@
-"""Serial SDK simulation. No online switch or credential discovery."""
+"""Shared serial collector. This CLI only exposes simulation and offline review."""
 import argparse
 import asyncio
 from pathlib import Path
@@ -29,8 +29,13 @@ def replay(path, output=None):
 async def run(path, c, approval, script='normal', *, resume=False, crash=None):
     approved = plan(c,script)
     authorize(approved,approval)
+    return await collect(path,approved,model,resume=resume,crash=crash)
+
+
+async def collect(path,approved,factory,*,resume=False,crash=None):
     cases = {case.id:case for case in load()}
     with Ledger(path,approved,resume,crash) as book:
+        c = book.c
         if resume:
             book.recover()
         for row in book.data['rows']:
@@ -46,7 +51,7 @@ async def run(path, c, approval, script='normal', *, resume=False, crash=None):
             book.save()
             meter = Meter(book)
             with database(case) as env, meter:
-                async with model(meter,mode) as injected:
+                async with factory(meter,mode) as injected:
                     obs = await execute(mode,env,case.current_user_id,case.turns,model=injected)
             status, failure = outcome(obs, meter.denied, balance(c,book.calls))
             row.update(status=status,failure=failure,finished_at=now(),events=meter.events,

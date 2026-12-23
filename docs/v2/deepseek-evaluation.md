@@ -1,9 +1,16 @@
 # R09-B3-A · DeepSeek 离线安全复核
 
-本阶段只做离线验证。基准 main 与本地 origin/main 均为
-`99ecf5ec2d02c8e64cfc402537fe15cace862ae0`，Tree 为
-`9f265fa7ff34c78e56b4a2030323c4e16ca950d7`。候选分支 fix/r09b3-live-safety-stop 尚未提交。
-真实发送为零，尚无模型成绩、账单、延迟或线上兼容性证据。默认 strict 仍拒绝真实发送。estimated 已实现实验性执行路径，必须另行明确启用和批准风险。两个计划均未获付费授权。
+## D051 输出用量复核
+
+本轮基于 main `b3adeecc5837323c76c545810fcee8537703339d`，Tree `e5b8e1aab520020ef78da1d5d63a3da6d03fbc13`。分支 `fix/r09b3-deepseek-safety-usage` 仅做离线验证。以下 D049、D050 小节保留当时的实验背景。
+
+2026-12-23 核对 [Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)。仅将 `completion_tokens_details.safety_tokens` 识别为已包含在 completion_tokens 中的安全审核子项。原始 reported 和规范化值均保留，缺失不补零。值须为非负整数且不超过已提供的输出量，不推断与 reasoning_tokens 互斥。顶层、输入明细及其他未知扩展即使为零仍按未知费用处理，非法结构拒绝。未改变请求或审核配置。
+
+首次真实实验仅一次请求。输入 873，输出 28，总量 901，安全审核和推理均为 0。旧版将安全审核计入 special，费用未知。保留原账本 uncertain、已知合计 0、预留 0.008998 元。历史源码负责回放，候选代码仅在内存复算脱敏用量。安全审核为 0、3 或缺失时均估算空闲 0.000985 元、高峰 0.001970 元，供应商实扣待对账。
+
+同日核对[模型与价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，模型和两档费率与下文一致。核价日仍为 2026-12-23。CLI 沿用 D050 标题。计划的 base、tree 仍绑定历史常量 99ecf5e 和 9f265fa，provenance 与计划摘要已按当前源码重算。审查时应分别核对实际 Git 基准和计划内的历史常量。旧授权失效，下一轮必须使用独立新目录和新授权，禁止续跑原实验。strict 缺计费输入硬上界，estimated 需单独接受超额风险，跨日须重新核价。
+
+离线运行 `python -B -m unittest tests.test_eval_v2_d051`。审查包内 regression/check.sh 用历史源码复核原账本，并用候选源码复核七组 Mock。完整模拟完成 16 个组合，58 次请求，52258 Token，估值 0.057130 元。模拟结果不能代表线上业务表现。
 
 ## 接入与隔离
 

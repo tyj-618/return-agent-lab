@@ -50,7 +50,18 @@ def normalize(raw):
             continue
         if not isinstance(group,dict):
             raise ValueError('invalid usage details')
-        special.update({name+'.'+k:v for k,v in group.items() if k!=key})
+        for field,value in group.items():
+            if field==key:
+                continue
+            if name=='completion_tokens_details' and field=='safety_tokens':
+                # Already included in completion_tokens. counts() checked the
+                # integer range. Do not infer a value for an absent field.
+                output = u['completion_tokens']
+                if value is None or output is None or value>output:
+                    raise ValueError('invalid safety_tokens subset')
+                u['safety_tokens'] = value
+            else:
+                special[name+'.'+field] = value
         if group.get(key) is not None:
             if u[key] not in (None,group[key]):
                 raise ValueError('conflicting detail')

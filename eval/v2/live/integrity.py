@@ -114,7 +114,14 @@ def turn_errors(before, frame, events, deepseek):
                 or not matches(first,role='user',**source)
                 or not matches(messages[-1],role='assistant',content=frame.body['reply'])):
             return ['turn_binding']
-        if message:
+        if message and frame.event.text=='确认提交':
+            # The service publishes this exact local turn without entering the agent.
+            expected = [dict(role='user',content=frame.event.text),
+                        dict(role='assistant',content='请使用独立的确认操作。本条消息未提交申请。')]
+            if not _same(messages,expected) or any(e['event_type'] in
+                    ('model_attempt','tool_call','agent_stop') for e in events):
+                return ['tool_binding']
+        elif message:
             tools = [e for e in events if e['event_type']=='tool_call']
             raw = http_events(messages,deepseek=deepseek)
             ids = [m['tool_call_id'] for m in messages if m['role']=='tool']

@@ -92,13 +92,13 @@ def normalize(raw):
     return dict(u,reported=raw,derived=derived,special=special)
 
 
-def cost(u,band):
+def cost(u,band,snapshot=None):
     if not u or band not in RATES or u['special']:
         return None
     values = (u[HIT],u[MISS],u['completion_tokens'])
     if None in values:
         return None
-    return sum(n*Decimal(rate) for n,rate in zip(values,RATES[band]))/1000000
+    return sum(n*Decimal(rate) for n,rate in zip(values,getattr(snapshot,band) if snapshot else RATES[band]))/1000000
 
 
 def quote(inputs,outputs):
@@ -113,5 +113,5 @@ def estimate(c,r):
             or u['prompt_tokens'] is None
             or (c.budget_mode=='strict' and (not c.input_bound or u['prompt_tokens']>c.input_bound))):
         return None
-    amount = cost(u,r['band'])
+    amount = cost(u,r['band'],getattr(c,'snapshot',None))
     return None if amount is None else str(amount)

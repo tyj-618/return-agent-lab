@@ -62,6 +62,9 @@ def reserve_limit(c,tokens=None):
         if estimated(c):
             if tokens is None or tokens>c.max_estimated_input_tokens:
                 return None
+            if snapshot := getattr(c,'snapshot',None):
+                _, miss, output = map(Decimal,snapshot.peak)
+                return (adjusted(c,tokens)*miss+c.max_output_tokens*output)/snapshot.unit_tokens
             return quote(adjusted(c,tokens),c.max_output_tokens)
         return quote(c.input_bound,c.max_output_tokens) if c.input_bound else None
     if (not c.max_input_tokens or c.pricing_verified_at!='2026-12-22' or c.reasoning!='included'

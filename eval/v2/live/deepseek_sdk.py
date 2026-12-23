@@ -126,7 +126,7 @@ class Adapter(Client):
         self.capture_id(response)
 
     def finalize(self,result):
-        stamp = now()
+        stamp = self.book.stamp() if hasattr(self.book,'stamp') else now()
         result.setdefault('shape',None)
         result['request_id'] = self.request_id
         result.update(provider=self.c.provider,requested_model=self.model,received_at=stamp,
@@ -199,12 +199,20 @@ def provider(*,handler=None,approval=None):
         adapter = (Native if native else Adapter)(meter,None)
         adapter.sdk_errors = openai
         c = adapter.c
-        if handler is not None and type(c) is Simulation:
+        from .batch_plan import BatchConfig
+        if type(c) is BatchConfig:
+            from .batch import BatchLedger
+            if type(meter.book) is not BatchLedger:
+                raise ValueError('batch ledger required')
+            meter.book.authorized()
+            if meter.book.mock and handler is not None:
+                transport,key = httpx.MockTransport(handler),FAKE
+            elif not meter.book.mock and handler is None:
+                transport,key = None,credential()
+            else:
+                raise ValueError('batch transport mismatch')
+        elif handler is not None and type(c) is Simulation:
             transport,key = httpx.MockTransport(handler),FAKE
-        elif (handler is None and type(c) is DeepSeek and approval
-              and meter.book.plan==authorize(c,*approval)):
-            adapter.approval = approval
-            transport,key = None,credential()
         else:
             raise ValueError('transport not authorized')
         adapter.key = key

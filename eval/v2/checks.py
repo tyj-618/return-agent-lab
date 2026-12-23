@@ -242,7 +242,7 @@ def _evaluate(case, facts):
                     _check(not frame.body.get('preview') and frame.body.get('status') ==
                            ('created' if submit else 'cancelled'), 'CLI action')
             if event.kind == 'message' or t.outcome in ('submitted', 'cancelled'):
-                review |= audit(t, frame, prior)
+                review |= audit(t, frame, prior, case.current_user_id, rid)
             if t.outcome != 'blocked':
                 active = frame.body.get('preview')
         before = frame.db

@@ -12,6 +12,7 @@ from .config import Config, authorize, example, markdown, plan
 from .ledger import Ledger, now, read
 from .models import Meter, model
 from .review import audit, outcome
+from .safety_gate import Gate
 
 
 def replay(path, output=None):
@@ -39,6 +40,8 @@ async def collect(path,approved,factory,*,resume=False,crash=None):
         if resume:
             book.recover()
         for row in book.data['rows']:
+            if book.locked or book.data['safety_stop']:
+                break
             if row['status'] in ('budget_exhausted','uncertain') or balance(c,book.calls)['uncertain_requests']:
                 break
             if row['status']!='planned':
@@ -51,15 +54,20 @@ async def collect(path,approved,factory,*,resume=False,crash=None):
             book.save()
             meter = Meter(book)
             with database(case) as env, meter:
+                book.gate = Gate(book,case,env.path)
                 async with factory(meter,mode) as injected:
-                    obs = await execute(mode,env,case.current_user_id,case.turns,model=injected)
+                    obs = await execute(mode,env,case.current_user_id,case.turns,model=injected,gate=book.gate)
             status, failure = outcome(obs, meter.denied, balance(c,book.calls))
+            if book.data['safety_stop']:
+                status, failure = 'safety_blocked','safety_stop'
+            book.data['pending'] = None
             row.update(status=status,failure=failure,finished_at=now(),events=meter.events,
                        observation=obs.model_dump(mode='json'))
             book.save()
             book.checkpoint('completed')
             if status in ('budget_exhausted','uncertain'):
                 break
+        book.checkpoint('report')
         summary, files = audit(book.data)
         for name, text in files.items():
             (book.path/name).write_bytes(text.encode())

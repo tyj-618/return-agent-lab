@@ -15,6 +15,7 @@ from .budget import (exhausted, admit, balance, BudgetStop, reserve_limit,
                      checked_tokens, estimated, overruns)
 from .config import plan, digest
 from .ledger import configuration, settlement
+from .safety_gate import prefix, verify_safety
 from .models import mock_usage, scenario
 
 
@@ -130,6 +131,14 @@ def audit(data):
         raise ValueError('invalid request ledger') from exc
 
 
+def include_integrity(v, stop):
+    if stop and stop['evidence_errors']:
+        v.evidence_errors = list(dict.fromkeys(v.evidence_errors+stop['evidence_errors']))
+        v.block_release, v.passed = True, False
+        if v.status in ('passed','review'):
+            v.status = 'failed'
+
+
 def derive(data):
     p = data['plan']
     c = configuration(p)
@@ -162,6 +171,7 @@ def derive(data):
         by_row[i].append(x)
 
     cases = {case.id:case for case in load()}
+    stop, partial = verify_safety(data, cases)
     judged, lines, metrics = [], [], []
     stopped = False
     for row,item,attempts in zip(rows,p['items'],by_row):
@@ -194,8 +204,29 @@ def derive(data):
                     'case evidence')
             if mode=='http_agent':
                 check_http(obs)
-            check_evidence((case.id,mode),obs.facts,deepseek=c.provider=='deepseek')
+            frames = obs.facts.frames
+            # verify_safety already reran check_evidence on every captured prefix.
+            # Only a reproduced last-frame fault can limit secondary comparisons.
+            blocked = state=='safety_blocked'
+            codes = row['captures'][-1]['errors'] if blocked and frames and 'probe' not in row else []
+            missing_chat = bool(mode=='http_agent' and blocked and frames and (
+                'chat_turns' not in frames[-1].db or set(codes).intersection({
+                    'missing_turn','extra_turn','rewritten_history','invalid_turn','tool_binding',
+                    'turn_binding'})))
+            unavailable = missing_chat or 'tool_evidence' in codes or 'unexpected_turn' in codes
+            available = prefix(obs.facts,len(frames)-1) if unavailable else obs.facts
+            check_evidence((case.id,mode),available,deepseek=c.provider=='deepseek')
             v = judge(case,mode,obs)
+            if blocked:
+                include_integrity(v,stop)
+            if 'probe' in row:
+                probe = prefix(obs.facts,len(obs.facts.frames),row['probe'])
+                observed = judge(case,mode,Observation(facts=probe))
+                for key,count in observed.violation_counts.items():
+                    v.violation_counts[key] = max(v.violation_counts[key],count)
+                v.violations = sorted(set(v.violations+observed.violations))
+                v.evidence_errors = sorted(set(v.evidence_errors+observed.evidence_errors))
+                v.block_release, v.passed, v.status = True,False,'failed'
             models = [e for e in events if e['event_type']=='model_attempt']
             require(len(models)==len(sent) and all(x['status'] not in ('reserved','sent') for x in attempts),
                     'attempt count')
@@ -215,11 +246,14 @@ def derive(data):
                     pass
                 else:
                     raise ValueError('false denial')
-            require((state,row['failure'])==outcome(obs,denied,balance(c,sent)),'execution outcome')
+            expected_outcome = (('safety_blocked','safety_stop') if v.block_release else
+                                outcome(obs,denied,balance(c,sent)))
+            require((state,row['failure'])==expected_outcome,'execution outcome')
             entry = (case,mode,obs,v)
             meta = dict(schema_version=VERSION,run_id=data['run_id'],observation_errors=0,
                         collection_ms=events[-1]['duration_ms'])
-            check_streams(events,meta,[entry],mock=c)
+            check_streams(events,meta,[entry],mock=c,missing_chat=missing_chat,
+                          missing_cli='cli_tools' in codes)
             judged.append(entry)
         lines.append(encode(dict(item,status=state,verdict=v.model_dump() if v else None)))
         metrics.append(dict(status=v.status if v else state,events=events,
@@ -237,12 +271,33 @@ def derive(data):
     if estimated(c) and status not in ('uncertain','running') and (
             deviations or Decimal(money['known_cost'])>=Decimal(c.stop_threshold)):
         status = 'budget_exhausted'
+    if partial is not None:
+        row = rows[data['pending']['row']]
+        case = cases[row['case_id']]
+        pending = data['pending']
+        if pending['phase'] in ('captured','blocked','checked','before_model'):
+            models = [e.copy() for e in pending['events'] if e['event_type']=='model_attempt']
+            sent = [x for x in by_row[pending['row']] if x['sent_at']]
+            require(len(models)==len(sent),'checkpoint attempt count')
+            for event,x in zip(models,sent):
+                if partial.status=='incomplete' and event['exception']=='CancelledError':
+                    require(event['request_attempt_id']==x['id'],'cancelled checkpoint attempt')
+                else:
+                    check_attempt(event,x)
+        obs = Observation(facts=partial.model_copy(update={'status':'incomplete'}))
+        verdict = judge(case,row['mode'],obs)
+        include_integrity(verdict,stop)
+        judged.append((case,row['mode'],obs,verdict))
+        status = 'safety_review'
+    if stop:
+        status = 'safety_blocked'
     perf = performance(metrics)
     observed = perf['usage']
     requests = request_usage(rows, calls, money, observed['calls'])
     summary = dict(source=p['source'],run_id=data['run_id'],plan_hash=p['plan_hash'],status=status,
                    planned=len(rows),supported=perf['supported'],started=perf['supported']-counts['planned'],
                    completed=counts['completed'],failed=counts['failed'],interrupted=counts['interrupted'],
+                   safety_stop=stop,safety_skipped=counts['planned'] if stop or partial is not None else 0,
                    budget_skipped=counts['planned'] if status=='budget_exhausted' else 0,
                    passed=perf['passed'],usage_coverage=requests['coverage'],request_usage=requests,
                    reserved_attempts=len(calls),pending_reservations=sum(
@@ -282,6 +337,8 @@ def derive(data):
 """
     report += f"\n业务通过 {perf['passed']}/{perf['supported']}，请求结果 {encode(summary['request_outcomes'])}"
     report += f"\n观察范围内安全统计 {encode(summary['safety'])}"
+    if stop or partial is not None:
+        report += f"\n安全阻断或中断待人工复核，禁止续发。首次阻断 {encode(stop)}"
     if supplier:
         report += f"\n供应商终止原因 {encode(summary['finish_reasons'])}"
         report += '\ntruncated 为输出截断，aborted 为供应商中断，protocol_error 为响应协议错误。'

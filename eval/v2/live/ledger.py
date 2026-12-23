@@ -10,6 +10,7 @@ from uuid import uuid4
 from ..runner import encode, git_state
 from .budget import admit, charge, checked_tokens, estimated, overruns, reserve_limit
 from .config import Config, digest
+from .safety_gate import SafetyStop, checkpoint_hash
 
 
 class Busy(RuntimeError):
@@ -70,7 +71,8 @@ class Ledger:
         self.c = configuration(approved)
         self.crash = crash
         self.broken = False
-        self.row = None
+        self.row = self.gate = None
+        self.locked = False
 
     def __enter__(self):
         if not self.resume:
@@ -86,14 +88,20 @@ class Ledger:
                 if self.data['plan']!=self.plan:
                     raise ValueError('changed plan')
                 from .review import audit
-                audit(self.data)
+                verified, _ = audit(self.data)
+                if verified['safety_stop'] and self.data['safety_stop'] is None:
+                    self.data['safety_stop'] = verified['safety_stop']
+                    self.data['pending']['phase'] = 'blocked'
+                    self.save()
+                self.locked = self.data['pending'] is not None or self.data['safety_stop'] is not None
             else:
                 commit,dirty = git_state()
                 rows = [dict(x,status='planned' if x['supported'] else 'unsupported',
                              started_at=None,finished_at=None,events=[],observation=None,failure=None)
                         for x in self.plan['items']]
                 self.data = dict(run_id=uuid4().hex,plan=self.plan,commit=commit,dirty=dirty,
-                                 rows=rows,calls=[],created_at=now())
+                                 rows=rows,calls=[],created_at=now(),safety_version=2,
+                                 safety_stop=None,pending=None)
                 self.save()
             return self
         except BaseException:
@@ -115,6 +123,7 @@ class Ledger:
         # Cross-reference even unfinished attempts before a frame exists.
         self.data['dispatches'] = [dict(id=x['id'],row=x['row'],sent=x['sent_at'],
                                        params=digest(x.get('params'))) for x in self.calls]
+        self.data['checkpoint_hash'] = checkpoint_hash(self.data)
         persist(self.path/'raw.json',self.data)
         self.broken = False
 
@@ -122,7 +131,14 @@ class Ledger:
         if self.crash==point:
             raise KeyboardInterrupt()
 
+    def guard(self):
+        pending = self.data['pending']
+        if (self.locked or self.data['safety_stop'] is not None
+                or pending and pending['phase'] not in ('checked','executing')):
+            raise SafetyStop('unsafe or unverified run')
+
     def reserve(self,key,fields):
+        self.guard()
         for x in self.calls:
             if x['id']==key:
                 if any(x[k]!=v for k,v in fields.items()):
@@ -141,6 +157,7 @@ class Ledger:
         return x
 
     def send(self,x):
+        self.guard()
         if x is not self.calls[-1] or x['status']!='reserved':
             raise ValueError('repeat dispatch')
         tokens = checked_tokens(self.c,x.get("params",{}))
@@ -168,6 +185,13 @@ class Ledger:
         self.save()
 
     def recover(self):
+        if self.locked:
+            # Retain the incomplete checkpoint for review. Only unsent holds can be released.
+            for x in self.calls:
+                if x['status']=='reserved':
+                    x.update(status='released',finished_at=now())
+                    self.save()
+            return
         for i,row in enumerate(self.data['rows']):
             if row['status']!='running':
                 continue

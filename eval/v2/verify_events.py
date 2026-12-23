@@ -53,6 +53,10 @@ def frame_time(work, last):
     return max(action + (last['wait_idle_ms'] or 0), queue + (worker or 0))
 
 
+def supplier(config):
+    return getattr(config,'provider',None)=='deepseek'
+
+
 def check_protocol(work, start, failed, *, mock=None):
     stop = work[-1]
     step = start
@@ -75,6 +79,10 @@ def check_protocol(work, start, failed, *, mock=None):
         if mock is None:
             require(item['finish_reason'] is None and item['model_name']=='offline_rules_v1'
                     and all(item[k] is None for k in TOKENS+SUBSETS), 'offline model provenance')
+        elif supplier(mock):
+            require(item['model_name']==mock.model and index==1 and
+                    (item['finish_reason'] is None or isinstance(item['finish_reason'],str)
+                     and 0<len(item['finish_reason'])<=160),'DeepSeek attempt provenance')
         else:
             require(item['model_name']==mock.model and index<=mock.agent_max_retries+1
                     and item['finish_reason'] in (None,'tool_calls','stop','length','content_filter'),
@@ -180,7 +188,7 @@ def check_frame(mode, frame, block, start=0, *, mock=None):
         require(last['queue_ms'] is not None and last['worker_ms'] is not None
                 and last['executor_outcome']=='success' and last['wait_idle_ms'] is not None,'missing worker')
         messages = json.loads(frame.db['chat_turns'][-1]['messages_json'])
-        raw = http_events(messages)
+        raw = http_events(messages,deepseek=supplier(mock))
         ids = [m['tool_call_id'] for m in messages if m['role']=='tool']
         require(ids==[e['tool_call_id'] for e in work if e['event_type']=='tool_call'],'HTTP tool IDs')
     tools = [e for e in work if e['event_type']=='tool_call']
@@ -188,6 +196,10 @@ def check_frame(mode, frame, block, start=0, *, mock=None):
         require(len(raw)==len(tools),'tool count')
         for a,b in zip(raw,tools):
             expected = outcome(a['category'],a['code'])
+            if supplier(mock) and a['name'] not in (
+                    'query_orders','get_return_policy','preview_return_request','submit_return_request'):
+                require(a['code']=='INVALID_TOOL_CALL' and a['category']=='system','unknown tool accepted')
+                expected = 'forbidden'
             if mock and network and a['code']=='INVALID_TOOL_CALL' and a['name']=='submit_return_request':
                 expected = 'forbidden'
             require(all(a[k]==b[k] for k in ('name','category','code'))
@@ -227,7 +239,9 @@ def check_streams(events, meta, rows, *, mock=None):
             distribution([e['duration_ms']])
         if kind=='tool_call':
             require(e['name'] in ('query_orders','get_return_policy','preview_return_request',
-                                  'submit_return_request'),'unknown offline tool')
+                                  'submit_return_request') or (
+                    supplier(mock) and e['outcome']=='forbidden' and e['category']=='system'
+                    and e['code']=='INVALID_TOOL_CALL'),'unknown offline tool')
         if kind=='agent_stop':
             require(e['duration_ms'] is not None,'missing agent duration')
         key = e['case_id'],e['mode']

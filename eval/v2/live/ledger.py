@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..runner import encode, git_state
-from .budget import admit, charge, reserve_limit
+from .budget import admit, charge, checked_tokens, estimated, overruns, reserve_limit
 from .config import Config, digest
 
 
@@ -44,7 +44,18 @@ def read(path):
     return item['data']
 
 
+def configuration(p):
+    cls = Config
+    if p['source'] in ('deepseek','deepseek_simulation'):
+        from .deepseek import DeepSeek, Simulation
+        cls = Simulation if p['source']=='deepseek_simulation' else DeepSeek
+    return cls.model_validate_json(encode(p['config']))
+
+
 def settlement(c,result):
+    if c.provider=='deepseek':
+        from .deepseek_price import estimate
+        return estimate(c,result)
     if result['category']=='limited':
         return '0'  # Only the closed mock's explicit non-billable rejection.
     if result['category']!='success':
@@ -56,7 +67,7 @@ def settlement(c,result):
 class Ledger:
     def __init__(self,path,approved,resume=False,crash=None):
         self.path,self.plan,self.resume = Path(path),approved,resume
-        self.c = Config.model_validate_json(encode(approved['config']))
+        self.c = configuration(approved)
         self.crash = crash
         self.broken = False
         self.row = None
@@ -117,12 +128,13 @@ class Ledger:
                 if any(x[k]!=v for k,v in fields.items()):
                     raise ValueError('reservation conflict')
                 return x
-        admit(self.c,self.calls)
+        tokens = checked_tokens(self.c,fields.get("params",{}))
+        admit(self.c,self.calls,tokens)
         if self.row is None or self.row['status']!='running':
             raise ValueError('no active combination')
         x = dict(id=key,row=self.data['rows'].index(self.row),status='reserved',
                  started_at=now(),sent_at=None,finished_at=None,result=None,
-                 reserved_cost=str(reserve_limit(self.c)),known_cost=None,**fields)
+                 reserved_cost=str(reserve_limit(self.c,tokens)),known_cost=None,**fields)
         self.calls.append(x)
         self.save()
         self.checkpoint('reserved')
@@ -131,8 +143,9 @@ class Ledger:
     def send(self,x):
         if x is not self.calls[-1] or x['status']!='reserved':
             raise ValueError('repeat dispatch')
-        admit(self.c,self.calls[:-1])
-        if x['reserved_cost']!=str(reserve_limit(self.c)):
+        tokens = checked_tokens(self.c,x.get("params",{}))
+        admit(self.c,self.calls[:-1],tokens)
+        if x['reserved_cost']!=str(reserve_limit(self.c,tokens)):
             raise ValueError('changed reservation')
         x.update(status='sent',sent_at=now())
         self.save()
@@ -150,6 +163,8 @@ class Ledger:
         value = settlement(self.c,result)
         x.update(status='uncertain' if value is None else 'settled',known_cost=value,
                  result=result,finished_at=now())
+        if estimated(self.c):
+            x['estimate_overruns'] = overruns(self.c,x)
         self.save()
 
     def recover(self):

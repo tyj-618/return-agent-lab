@@ -51,14 +51,14 @@ def check_http(obs):
             version = frame.body.get('version',version)
 
 
-def check_evidence(key, facts):
+def check_evidence(key, facts, *, deepseek=False):
     previous, offset = facts.initial, 0
     for index, frame in enumerate(facts.frames, 1):
         try:
             decision = None
             if facts.mode == 'http_agent':
                 if frame.event.kind == 'message':
-                    decision = http.decision(frame, previous)
+                    decision = http.decision(frame, previous, deepseek=deepseek)
                 else:
                     prior = previous['chat_turns']
                     require(frame.db['chat_turns'][:len(prior)] == prior, 'rewritten chat history')

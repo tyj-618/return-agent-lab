@@ -34,14 +34,14 @@ def request(event, version, pid):
                 payload=dict(expected_version=version, **fields))
 
 
-def decision(frame, previous):
+def decision(frame, previous, *, deepseek=False):
     turns, prior = frame.db['chat_turns'], previous['chat_turns']
     require(turns[:len(prior)] == prior, 'rewritten chat history')
     if frame.http != 200:
         require(turns == prior, 'unexpected turn on error')
         return None
     require(len(turns) == len(prior)+1, 'missing or extra message turn')
-    events = http_events(json.loads(turns[-1]['messages_json']))
+    events = http_events(json.loads(turns[-1]['messages_json']),deepseek=deepseek)
     result = terminal(events)
     require(frame.body.get('reason_code') == (result and result['reason']),
             'response reason_code differs from final preview')

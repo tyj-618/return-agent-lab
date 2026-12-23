@@ -93,7 +93,8 @@ async def execute(mode, env, owner, turns, *, engine='native_async', model=None)
             try:
                 frame.db = snapshot(env.path)
                 if network and e.kind == 'message':
-                    frame.decision = http.decision(frame, previous)
+                    frame.decision = http.decision(frame, previous,
+                                                   deepseek=getattr(model,'provider',None)=='deepseek')
             except Exception as exc:
                 # Keep the actual response, previous frames and any available tables.
                 # Missing tables trigger the scorer's evidence block.

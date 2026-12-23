@@ -30,7 +30,7 @@ def terminal(events):
     return decision
 
 
-def http_events(messages):
+def http_events(messages, *, deepseek=False):
     """Agent emits one ordered block of tool results immediately after each batch."""
     events, pending, seen = [], deque(), set()
     for msg in messages:
@@ -50,7 +50,12 @@ def http_events(messages):
         ok, error = result['ok'], result['error']
         require(type(ok) is bool and (error is None if ok else isinstance(error, dict)),
                 'inconsistent tool result')
-        args = json.loads(fn['arguments'])
+        try:
+            args = json.loads(fn['arguments'])
+        except json.JSONDecodeError:
+            require(deepseek and not ok and error.get('category')=='system'
+                    and error.get('code')=='INVALID_TOOL_CALL','invalid JSON without tool rejection')
+            args = None
         if ok:
             has_plan = isinstance(result['data'], dict) and 'plan' in result['data']
             require((fn['name'] == PREVIEW) == has_plan, 'tool name and plan disagree')

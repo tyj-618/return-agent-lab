@@ -148,6 +148,11 @@ def derive(data):
     else:
         expected = plan(c,p['script'])
     require(not p['reasons'] and encode(p)==encode(expected),'plan or source')
+    return _derive_verified(data,c)
+
+
+def _derive_verified(data,c,cases=None):
+    p = data['plan']
     require((data['commit'] is None and data['dirty'] is None)
             or (isinstance(data['commit'],str) and re.fullmatch('[0-9a-f]{40}',data['commit'])
                 and type(data['dirty']) is bool),'source metadata')
@@ -170,7 +175,7 @@ def derive(data):
         check_call(c,x,p['script'],n)
         by_row[i].append(x)
 
-    cases = {case.id:case for case in load()}
+    cases = cases or {case.id:case for case in load()}
     stop, partial = verify_safety(data, cases)
     judged, lines, metrics = [], [], []
     stopped = False

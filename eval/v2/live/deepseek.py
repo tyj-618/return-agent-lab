@@ -226,13 +226,7 @@ def main(argv=None):
         return
     if estimated(c) and args.budget_mode!='estimated':
         raise ValueError('explicit budget mode required')
-    approval = (args.approve_plan,args.authorize_provider,args.max_requests,args.max_cost,
-                args.accept_estimated_budget_risk)
-    p = authorize(c,*approval)
-    from .runner import collect
-    from .deepseek_sdk import provider
-    print(encode(asyncio.run(collect(args.execute or args.resume,p,provider(approval=approval),
-                                     resume=bool(args.resume)))))
+    raise ValueError('legacy paid collection retired; batch snapshot and shared ledger required')
 
 
 if __name__=='__main__':

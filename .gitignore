@@ -11,3 +11,10 @@ eval/runs/
 *.mov
 eval/reliability/results/
 eval/v2/results/
+
+# Local batch coordination and private quote/approval files
+*.db.worker
+*.db-journal
+*.db-shm
+*.db-wal
+.batch-private/

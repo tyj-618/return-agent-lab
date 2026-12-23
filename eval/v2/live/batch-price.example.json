@@ -1,0 +1,10 @@
+{
+  "schema_version":"batch.price.1","provider":"deepseek","model":"deepseek-flash",
+  "expected_version":"DeepSeek-V4.1-Flash-1214","currency":"CNY","unit_tokens":1000000,
+  "verified_at":"2026-12-23","effective_date":"2026-12-23","timezone":"Asia/Shanghai",
+  "source":"https://api-docs.deepseek.com/zh-cn/quick_start/pricing",
+  "contract":"hit-miss-output.v1",
+  "schedule":"weekday[09:00,12:00)+[14:00,18:00);else-idle;cross-band-or-date-peak",
+  "special":"reasoning+safety-in-output;unknown-hold",
+  "peak":["0.04","2","8"],"idle":["0.02","1","4"]
+}

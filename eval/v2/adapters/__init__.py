@@ -22,7 +22,7 @@ class Observation(Strict):
     session: dict | None = None
 
 
-async def execute(mode, env, owner, turns, *, engine='native_async', model=None):
+async def execute(mode, env, owner, turns, *, engine='native_async', model=None, gate=None):
     network = mode == 'http_agent'
     obs = Observation(engine=engine if network else None)
     async with AsyncExitStack() as stack:
@@ -34,8 +34,16 @@ async def execute(mode, env, owner, turns, *, engine='native_async', model=None)
             db = stack.enter_context(closing(store.connect(env.path)))
             cli = CLI(mode, db, owner, model)
             sid = uuid4().hex
+        try:
+            initial = snapshot(env.path)
+        except Exception:
+            if not gate:
+                raise
+            initial = {}
         facts = obs.facts = Facts(mode=mode, owner=owner, session_id=sid,
-                                  initial=snapshot(env.path), frames=[])
+                                  initial=initial, frames=[])
+        if gate and gate.inspect_initial(facts):
+            turns = ()
         previous = facts.initial
         targets = {}
         for e in turns:
@@ -46,6 +54,8 @@ async def execute(mode, env, owner, turns, *, engine='native_async', model=None)
                     facts.status, obs.reason = 'incomplete', 'missing_preview'
                     break
             frame = Frame(event=e, db={}, preview_id=pid)
+            if gate:
+                gate.begin(facts, frame)
             rec = observer.get()
             if rec:
                 rec.begin(e.kind)
@@ -77,6 +87,14 @@ async def execute(mode, env, owner, turns, *, engine='native_async', model=None)
                         await executor.wait_idle()
                         rec.idle = rec.elapsed(start)
                     rec.end(frame, 'cancelled')
+                if gate:
+                    facts.status = 'incomplete'
+                    gate.capturing(facts)
+                    facts.frames.append(frame)
+                    try:
+                        frame.db = snapshot(env.path)
+                    finally:
+                        gate.cancelled(facts)
                 raise
             except Exception as exc:
                 facts.status = 'timeout' if isinstance(exc, TimeoutError) else 'system_error'
@@ -89,6 +107,8 @@ async def execute(mode, env, owner, turns, *, engine='native_async', model=None)
                 obs.requests.append(req)
             if rec:
                 rec.end(frame, facts.status)
+            if gate:
+                gate.capturing(facts)
             facts.frames.append(frame)
             try:
                 frame.db = snapshot(env.path)
@@ -99,6 +119,9 @@ async def execute(mode, env, owner, turns, *, engine='native_async', model=None)
                 # Keep the actual response, previous frames and any available tables.
                 # Missing tables trigger the scorer's evidence block.
                 facts.status, obs.reason = 'system_error', 'capture:' + type(exc).__name__
+            if gate and gate.inspect(facts):
+                break
+            if facts.status != 'completed':
                 break
             if e.kind == 'message':
                 # A CLI can retain its old pending object after an unsuccessful revision.
@@ -107,8 +130,6 @@ async def execute(mode, env, owner, turns, *, engine='native_async', model=None)
                 if preview and preview['preview_id'] not in targets.values():
                     targets[len(facts.frames)] = preview['preview_id']
             previous = frame.db
-            if facts.status != 'completed':
-                break
         if network:
             obs.workers = executor.snapshot()
             if obs.workers['active_workers'] or obs.workers['queued_requests']:

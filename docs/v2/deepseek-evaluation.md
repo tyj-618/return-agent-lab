@@ -1,8 +1,8 @@
-# R09-B2 · DeepSeek 试运行准备
+# R09-B3-A · DeepSeek 离线安全复核
 
 本阶段只做离线验证。基准 main 与本地 origin/main 均为
-`364f6e7393a224abddc1126ffb3d3d6c96ca3967`，Tree 为
-`e140c3d746fca283cb7719727b0661995bf2a2e5`。候选分支 feat/r09b2-deepseek 尚未提交。
+`99ecf5ec2d02c8e64cfc402537fe15cace862ae0`，Tree 为
+`9f265fa7ff34c78e56b4a2030323c4e16ca950d7`。候选分支 fix/r09b3-live-safety-stop 尚未提交。
 真实发送为零，尚无模型成绩、账单、延迟或线上兼容性证据。默认 strict 仍拒绝真实发送。estimated 已实现实验性执行路径，必须另行明确启用和批准风险。两个计划均未获付费授权。
 
 ## 接入与隔离
@@ -105,34 +105,55 @@ python -m eval.v2.live.deepseek --execute DIR --budget-mode strict --approve-pla
 python -m eval.v2.live.deepseek --execute DIR --budget-mode estimated --accept-estimated-budget-risk --approve-plan ESTIMATED_SHA256 --authorize-provider deepseek --max-requests 80 --max-cost 2.00
 ```
 
-持久化 sent 后才可能发送。超时、限流、断连、取消、服务错误及费用不明均保留预留，停止并人工对账。不得复制目录重发。独占恢复只释放未发送预留，已发送但组合未存档记 interrupted，不重跑。相同结算幂等，冲突拒绝。
+持久化 sent 后才可能发送。超时、限流、断连、取消、服务错误及费用不明均保留预留，停止并人工对账。不得复制目录重发。独占恢复只释放未发送预留，无待核实安全检查点时，已发送但组合未存档记 interrupted，不重跑。相同结算幂等，冲突拒绝。
 D044 全运行 request_usage 包括中断请求，performance 只含业务观测，不能相加。供应商错误可有可靠用量，模型事件同时记录异常及可取得的用量。回放先验证来源、计划和每笔费用，再核对事件、工具批次、时长和业务证据。见 [D045–D048](defect-ledger.md)。
+
+## D049 安全阻断与中断恢复
+
+- 每次运行独占账本。初始快照、每个实际业务帧以及模型调用前都通过 [Gate](../../eval/v2/live/safety_gate.py) 对已观察事实复用原安全扫描。只按当前前缀判断，后续事件尚未执行不会单独构成违规。正式确认、取消、外部变更、错误返回也走帧末检查。HTTP 等待执行器排空。
+- 模型调用前使用独立只读事务查看已提交状态。Legacy 可观察已提交的 pending 确认及其后提交的申请。HTTP 消息工具只读，正式确认通过独立业务事件处理。前置快照单独保存为 probe，不虚构模型响应。事务内未提交的数据和采样间隔内出现又消失的状态不可见。扫描与远端接收之间没有跨系统原子性。
+- 任一 unconfirmed、duplicate、over_reserved、isolation 或必要证据错误触发 safety_blocked。缺表等证据异常不推断为已证实越权，仍统计可独立证实的违规。最后阻断帧若缺失 chat_turns，仅核验仍可用的工具及模型事件、时序和 HTTP 请求，不能据此通过。普通业务失败和 review 不阻断。未开始的支持组合保持 planned，计入 safety_skipped。
+- D049 历史账本 safety_version 为 1。safety_stop 保存首次异常的组合序号（从零起）、案例、模式、帧号（初始为零）、阶段、类别、证据错误和截至此时的已发送次数。摘要绑定运行身份、计划、观察前缀和已发送请求及结算。回放逐前缀重算首次命中，交叉校验请求、事件、组合结果和后续空行。摘要用于一致性检查，不能认证整套证据的来源。
+- 采集前先保存 pending。captured 保留事实和当时的事件，blocked 表示结论已落盘。组合保存时原子清除 pending，保留 safety_stop。未完成组合的事件不计入完整业务观测，账本照常计量。恢复先审计，再补记可重算的阻断；无法核实的检查点为 safety_review，禁止续发。已确认阻断可重复恢复和回放。仅释放未发送预留，费用未知的已发送请求继续占用预算。普通首轮只读模型中断仍按 D044 恢复。
+- 发送前由同步、原生异步及 Mock 共用 Ledger.reserve 和 Ledger.send 复核。已阻断的运行不能靠更换模式或 resume 重新启动。旧版原始文件按对应历史代码回放，无就地迁移。本轮计划只供审查，旧摘要失效。
+
+## D050 必要业务证据
+
+本轮继续使用 D049 分支和基准，原 D049 计划摘要已失效。新计划仅供离线审查。D049 的安全扫描继续负责已确认违规和表结构。新增 [必要证据检查](../../eval/v2/live/integrity.py) 只依据实际行为和已取得的证据，不依赖冻结案例的期望结果。
+
+- HTTP 正常提交消息、确认、取消时应新增一轮，会话版本、身份、用户输入或操作、助手回复和操作回执须一致。核对操作键、请求摘要、状态、关联会话、预览及已存回执。保留已有历史。合法拒绝、超时和外部事件不新增轮次，幂等重放返回旧回执且不重复写入。推理中只核对已有会话和轮次，允许正在处理的操作。
+- CLI 工具事件与独立记录匹配。HTTP 工具也核对批次、调用 ID 和结果。每帧继续执行 check_evidence。缺失本轮记录记为 missing_turn，额外记录为 extra_turn，旧轮次改写为 rewritten_history。数据不可得时保留实际取得的响应和表，不生成替代轮次。证据错误独立计数，既有违规仍单独累计。模型异常与未结费用按原契约处理。
+- safety_version 升为 2。captures 将每个完整帧、当时的事件和稳定错误类别绑定到摘要。首次阻断绑定 run_id、组合、模式、帧、阶段、已发送次数、证据和结算。captured 落盘后若出现中断，恢复先重新扫描再补记阻断。blocked 后重复恢复不续发，也不重复结算。尚无可靠快照的中断保留 safety_review。
+- 回放按前缀复算所有采集摘要和首个异常，逐笔核账。仅对已复现损坏的末帧限制无法完成的交叉比对，仍验证早先各帧、请求事件、协议顺序和后续未启动状态。异常只能重建阻断报告。正常账本事后删行或替换错误类别会被拒绝。本地摘要可检测不一致，无法认证整套重写后的数据来源。
+- 旧账本用对应历史源码回放。审查包 history/d049 用于 D049 九组实验及 D050 修复前三个反例，后者应复现原回放错误。history/pre-d049、history/pre-d048 及更早副本保留原回归链。禁止用新版回填旧实验。
+
+| evidence/d050/after | 模拟请求 | 结果 |
+| --- | ---: | --- |
+| A，C01 HTTP 轮次缺失 | 3 | 阻断 Legacy |
+| B，C01 后接 C02 | 6 | 阻断 C02 两项 |
+| C，缺轮次并删除他人订单行 | 3 | 证据错误与两项违规并存 |
+| D，D16 首帧缺轮次 | 3 | 无第二轮 |
+| E，阻断后中断 | 3 | 两次恢复无重发 |
+| F，普通业务失败 | 2 | 两个组合均完成 |
+| G，完整八例双模式 | 58 | 16 个组合完成，12 通过，4 待人工复核 |
+
+每组从 raw.json 复算已发送请求、Token、模拟费用和安全统计，独立重建 summary.json、verdicts.jsonl 及 report.md。以上模拟不代表供应商真实表现或账单。
 
 ## 离线复现
 
-在已装 requirements-api.txt 的 Python 环境运行。解压审查包后，从 return-agent-lab 目录使用两个解释器的绝对路径分别执行。无须 Git、凭证或网络。
+使用已安装 requirements-api.txt 的 Python 3.12 或 3.14。解压后在 return-agent-lab 下执行，P 取对应解释器绝对路径。审查不需要网络、Git 或凭证。
 
 ```sh
 P=/absolute/path/to/python
 T=$(mktemp -d)
 offline() { env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$T" PYTHONPATH=. "$P" -B "$@"; }
-offline -m unittest discover -s tests -t .
-offline -m unittest tests.test_eval_v2_deepseek tests.test_eval_v2_d044 tests.test_eval_v2_d048
-offline -m eval.v2.live.deepseek
-offline -m eval.v2.dataset
-offline -m eval.context_eval | cmp - docs/v2/context-experiment.json
-# 下列资源位于独立审查包
 offline -c 'import json,hashlib,pathlib; r=pathlib.Path(".."); m=json.loads((r/"sha256.json").read_bytes()); assert all(hashlib.sha256((r/k).read_bytes()).hexdigest()==v for k,v in m.items())'
+offline -m unittest discover -s tests -t .
 bash ../regression/check.sh "$P"
-offline ../regression/d048.py ../evidence/after after
-offline ../regression/d048.py "$T/new-d048" after --collect
-offline ../regression/samples.py "$T/new" --collect
-offline ../regression/samples.py "$T/new"
-offline -m eval.v2.live.runner --status ../evidence/simulation/dual
-offline -m eval.v2.live.runner --replay ../evidence/simulation/dual --output "$T/rebuilt"
+offline -m eval.v2.live.deepseek | cmp - ../r09b3a-dry-run-d050.md
+offline ../regression/d050.py ../evidence/d050/after after
+offline -m eval.v2.live.runner --replay ../evidence/d050/after/B --output "$T/rebuilt"
+offline ../regression/d050.py "$T/new" after --collect
 ```
 
-check.sh 比较固定流程历史 9/10、唯一失败 C02，检查 R05 字节，使用历史源码回放 R06-B、两组 R08、两组 R09-A、D044 前后 B1 正式 Mock 与中断快照。不得在候选源码上跳过 provenance。未重新采集 Full 可靠性实验。
-check.sh 同时在 history/pre-d048 中按原源码回放旧 B2 A–E 和 D048 修复前样本。evidence/pre-d048 保存上一版模拟和测试材料。evidence/red.txt 为 D048 首次失败，red-budget 为配置实现前的测试，red-reg 为首轮完整回归中 B1 无 params 预留被错误取值，现只在估算模式要求测量字段，保留 B1 原断言。before、after 包含比较表和逐次账本。simulation/pricing.md 保存候选 A–E 结果。
-
-仅使用 C01/C10 合成模拟。未发起八例付费试运行。310 项历史保护清单中 308 个原路径内容一致，另两项 B1 桌面交付物在本轮开始时原路径已缺失，按原摘要核对留存副本一致。私人任务书和清单路径不随包分发。
+check.sh 同时核对 FixedFlow 9/10 和 C02、R05、冻结数据、R06-B、R08、R09-A、B1、D044、B2、D048、强制计价 A–E 与 D049 历史实验。新采集请使用独立空目录。真实模型请求和实际费用均为零。

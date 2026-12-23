@@ -17,8 +17,8 @@ from .budget import adjusted, estimated, reserve_limit
 from .config import Config, Money, digest
 from .deepseek_price import RATES, cost, normalize, period, quote
 
-BASE = '364f6e7393a224abddc1126ffb3d3d6c96ca3967'
-TREE = 'e140c3d746fca283cb7719727b0661995bf2a2e5'
+BASE = '99ecf5ec2d02c8e64cfc402537fe15cace862ae0'
+TREE = '9f265fa7ff34c78e56b4a2030323c4e16ca950d7'
 CASES = {
     'C01':'正常退货，预览 101 一件', 'C02':'缺单号及商品别称，澄清订单',
     'C03':'跨用户行 501，FORBIDDEN', 'C05':'行 202 超期，WINDOW_EXPIRED',
@@ -145,7 +145,7 @@ def markdown(c):
         stop_threshold=str(min(Decimal(c.stop_threshold),Decimal(c.max_cost))))))
     p = plan(trial)
     lines = '\n'.join(f'{i}. {k}　{CASES[k]}' for i,k in enumerate(c.case_ids,1))
-    return f"""# R09-B2 · D048 Dry Run
+    return f"""# R09-B3-A · D050 候选 Dry Run（仅离线，旧计划失效）
 
 基准 {BASE}，Tree {TREE}。候选源码 SHA-256（规范 JSON 文件摘要表） {digest(p['provenance']['sources'])}
 
@@ -197,6 +197,7 @@ python -m eval.v2.live.deepseek --execute DIR --budget-mode strict --approve-pla
 python -m eval.v2.live.deepseek --execute DIR --budget-mode estimated --accept-estimated-budget-risk --approve-plan ESTIMATED_SHA256 --authorize-provider deepseek --max-requests {c.max_requests} --max-cost {c.max_cost}
 ```
 
+D050 校验必要回执和业务证据，在帧末和下一模型调用前检查已提交事实。安全违规、必要证据损坏或无法核实的中断须人工复核，恢复不得续发。
 发送前再次检查余额和次数。耗尽即停，超时或未知费用保留预留，停止并人工对账。恢复用 --resume 替换 --execute，已发送组合不重跑。
 """
 

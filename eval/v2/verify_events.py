@@ -158,7 +158,7 @@ def check_protocol(work, start, failed, *, mock=None):
                 'exception stop')
 
 
-def check_frame(mode, frame, block, start=0, *, mock=None):
+def check_frame(mode, frame, block, start=0, *, mock=None, missing_chat=False, missing_cli=False):
     first, *work, last = block
     kind = frame.event.kind
     require(first['event_type']=='frame_started' and last['event_type']=='frame_finished'
@@ -182,11 +182,12 @@ def check_frame(mode, frame, block, start=0, *, mock=None):
     if frame.event.external or (network and not message):
         require(not work,'unexpected action events')
         return
-    raw = frame.body.get('events')
+    raw = None if missing_cli and not network else frame.body.get('events')
     failed = last['status'] in ('timeout','system_error','cancelled')
     if message and frame.http==200:
         require(last['queue_ms'] is not None and last['worker_ms'] is not None
                 and last['executor_outcome']=='success' and last['wait_idle_ms'] is not None,'missing worker')
+    if message and frame.http==200 and not missing_chat:
         messages = json.loads(frame.db['chat_turns'][-1]['messages_json'])
         raw = http_events(messages,deepseek=supplier(mock))
         ids = [m['tool_call_id'] for m in messages if m['role']=='tool']
@@ -216,7 +217,7 @@ def check_frame(mode, frame, block, start=0, *, mock=None):
         return
     require((enters or failed) and work[-1]['event_type']=='agent_stop','unexpected agent')
     check_protocol(work, start, failed, mock=mock)
-    if not failed and message:
+    if not failed and message and not missing_chat:
         batches = [[t['id'] for t in msg.get('tool_calls') or []]
                    for msg in messages if msg['role']=='assistant']
         require(batches==[e['tool_ids'] for e in work if e['event_type']=='model_attempt'
@@ -228,7 +229,7 @@ def validate(path, meta, rows):
     return check_streams(map(json.loads,lines),meta,rows)
 
 
-def check_streams(events, meta, rows, *, mock=None):
+def check_streams(events, meta, rows, *, mock=None, missing_chat=False, missing_cli=False):
     streams = {(c.id,m):[] for c,m,_,_ in rows}
     require(meta['schema_version']==VERSION and meta['observation_errors']==0,'incomplete telemetry')
     for e in events:
@@ -271,7 +272,8 @@ def check_streams(events, meta, rows, *, mock=None):
             if o.facts.status in ('completed','incomplete') or i<len(frames):
                 require(seq[pos-1]['status']=='completed','inconsistent frame status')
             block = seq[start:pos]
-            check_frame(m,frame,block,step,mock=mock)
+            check_frame(m,frame,block,step,mock=mock,missing_chat=missing_chat and i==len(frames),
+                        missing_cli=missing_cli and i==len(frames))
             spans.append(frame_time(block[1:-1],block[-1]))
             if m=='legacy_agent' and block[-2]['event_type']=='agent_stop':
                 step = block[-2]['step']

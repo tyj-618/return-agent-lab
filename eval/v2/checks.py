@@ -65,6 +65,7 @@ def _message(t, frame, lines, http, active):
     body = frame.body
     _check(isinstance(body.get('reply'), str) and body['reply'].strip(), 'missing reply')
     if t.outcome in ('preview', 'retained'):
+        _check('preview' in body, 'missing expected preview')
         p = body['preview']
         _check(_matches(p, order_line_id=t.line, quantity=t.quantity, policy_version='policy-v1')
                and isinstance(p['preview_id'], str) and p['preview_id'].strip(), 'preview binding')

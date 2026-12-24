@@ -11,7 +11,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
-from . import store, tools
+from . import preview_grounding, store, tools
 
 if TYPE_CHECKING:
     from .execution import ExecutionControl
@@ -52,6 +52,7 @@ class PreviewSnapshot:
     product_name: str
     created_at: datetime
     preview_id: str = field(default_factory=lambda: uuid4().hex)
+    evidence: tuple[str, ...] = ()
 
     @property
     def expires_at(self):
@@ -320,7 +321,10 @@ class SQLiteSessions:
         if snapshot:
             line = store.get_order_line(db, snapshot.order_line_id, op.owner)
             if (line is None or tools.compute_plan_hash(line, snapshot.quantity) != snapshot.plan_hash
-                    or line["product_name"] != snapshot.product_name):
+                    or line["product_name"] != snapshot.product_name
+                    or (snapshot.evidence and preview_grounding.check(
+                        db, op.owner, op.sid, snapshot.evidence, snapshot.order_line_id,
+                        snapshot.quantity, lambda: instant))):
                 raise ServiceError(409, "PLAN_CHANGED", "订单已变化，请重新预览")
 
         self._expire(db, op.sid, now)

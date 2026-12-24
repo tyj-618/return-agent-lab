@@ -82,7 +82,7 @@ class NativeTests(SessionFixture):
                 return next(steps)
 
             client = self.client(chat=AsyncMock(side_effect=chat))
-            r = await self.send(client)
+            r = await self.send(client, "订单行101退1件")
             self.assertEqual(r.json()["code"], "PLAN_CHANGED")
             self.assertEqual(self.turns(), [])
             self.assertEqual(self.sql("SELECT * FROM previews"), [])

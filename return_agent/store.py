@@ -171,6 +171,17 @@ def _row_to_dict(row):
     }
 
 
+def preview_candidates(conn, owner_id):
+    """Owner-scoped selection evidence, including ineligible alternatives."""
+    try:
+        return [dict(row) for row in conn.execute(
+            "SELECT order_id, order_line_id, product_name, purchased_qty, reserved_qty, "
+            "status, days_since_delivery "
+            "FROM order_lines WHERE owner_id=?", (owner_id,))]
+    except sqlite3.Error as e:
+        raise _to_store_error(e, "preview_candidates") from e
+
+
 def list_order_lines(conn, owner_id):
     try:
         rows = conn.execute(

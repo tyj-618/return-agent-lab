@@ -21,8 +21,8 @@ sample = ContextVar("sample", default=None)
 class Script(DemoModel):
     def chat(self, messages, tools, timeout=None):
         last = messages[-1]
-        if last["role"] == "user" and last["content"].startswith("line:"):
-            return tool_call("preview_return_request", order_line_id=int(last["content"][5:]), quantity=1)
+        if last["role"] == "user" and last["content"].startswith("订单行 "):
+            return tool_call("preview_return_request", order_line_id=int(last["content"].split()[1]), quantity=1)
         return super().chat(messages, tools, timeout)
 
 
@@ -92,7 +92,7 @@ async def prepare(path, app, case, n):
         line = 10000+i if case == "E" else 101
         sid = (await app.post("/v1/sessions", json={})).raise_for_status().json()["session_id"]
         res = await app.post(f"/v1/sessions/{sid}/messages", headers={"Idempotency-Key": "prepare"},
-                             json={"text": f"line:{line}", "expected_version": 0})
+                             json={"text": f"订单行 {line} 退1件", "expected_version": 0})
         body = res.raise_for_status().json()
         if body["version"] != 1 or body["preview"]["order_line_id"] != line:
             raise ValueError("invalid fixture")

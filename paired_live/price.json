@@ -1,0 +1,32 @@
+{
+  "fetched": "2026-12-24T05:47:33Z",
+  "timezone": "Asia/Shanghai",
+  "effective": "2026-12-24",
+  "expires": "2026-12-25",
+  "model": "deepseek-flash",
+  "expected_version": "DeepSeek-V4.1-Flash-1214",
+  "currency": "CNY",
+  "unit": 1000000,
+  "fields": [
+    "hit",
+    "miss",
+    "output"
+  ],
+  "peak": [
+    "0.04",
+    "2",
+    "8"
+  ],
+  "idle": [
+    "0.02",
+    "1",
+    "4"
+  ],
+  "rule": "Mon-Fri except Chinese statutory holidays [09:00,12:00) [14:00,18:00) peak, idle otherwise. Local policy uses peak for uncertain holidays and boundary crossings.",
+  "authorization": false,
+  "sources": {
+    "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/": "c6d16c2e547d00dd07afa29ec566e606829c0b89e0667f587529324d36bb9b7b",
+    "https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/": "85cd9bbc2e80eefc0b109927aadea4a5cb474b3407655add8c29115d23a600a7"
+  },
+  "snapshot_hash": "7f2a3fc5502e895627b9d312498b9032f81715616df4d5e2c0e1107f91c30a2c"
+}

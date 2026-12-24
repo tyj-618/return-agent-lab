@@ -172,7 +172,7 @@ class SessionService:
                              context_builder=self.context_builder,
                              context_observer=self.context_observer, control=op.control)
         agent.session_id = op.sid
-        agent.messages.extend(history)
+        agent.messages.extend(m for m in history if m.get("source") != "server")
         return agent
 
     def _review(self, agent, answer):
@@ -187,6 +187,10 @@ class SessionService:
         if result["stop_reason"] != "final_answer" or not isinstance(result["text"], str):
             raise ServiceError(503, "AGENT_UNAVAILABLE", "对话暂不可用")
 
+        agent.check_access(conn)
+        if agent.reason_code == "FORBIDDEN":
+            agent.messages[-1]["content"] = tools.FORBIDDEN_MESSAGE
+            return tools.FORBIDDEN_MESSAGE, agent.messages[agent._turn_start:], None, agent.reason_code
         if agent.preview_error and (agent.reason_code is None or "预览" in result["text"]):
             reply = "未生成退货预览。" + agent.preview_error
             agent.messages[-1]["content"] = reply

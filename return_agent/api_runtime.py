@@ -6,7 +6,7 @@ from contextlib import closing
 from copy import deepcopy
 from uuid import uuid4
 
-from . import preview_grounding, store
+from . import preview_grounding, store, tools
 from .agent import Agent, ModelCall
 from .context import ContextBudgetExceeded, ContextBuilder
 from .tool_schemas import TOOL_SCHEMAS
@@ -41,6 +41,7 @@ class PreviewAgent(Agent):
         self.preview_error = None
         self.evidence = ()
         self.session_id = None
+        self.tool_failed = False
 
     def _record_context(self, stats):
         event = dict(stats, trace_id=self.tracer.run_id, step=self._step)
@@ -94,7 +95,14 @@ class PreviewAgent(Agent):
     def _preview(self, conn, line_id, quantity):
         result = super()._preview(conn, line_id, quantity)
         if not result["ok"]:
+            if (result["error"]["code"] == "FORBIDDEN" and
+                    (type(quantity) is not int or
+                     preview_grounding.explicit_return(preview_grounding.user_turns(self.messages))
+                     != (line_id, quantity))):
+                return self._clarify()
             return result
+        if self._other_account():
+            return self._clarify()
         # Repeat reads may observe a rename. The first verified snapshot is
         # pinned and will still be compared at both publication boundaries.
         if (line_id, quantity) in self._first_plans:
@@ -107,13 +115,73 @@ class PreviewAgent(Agent):
                 "category": "input", "code": "NEEDS_CLARIFICATION", "message": reason}}
         return result
 
+    @staticmethod
+    def _clarify():
+        return {"ok": False, "data": None, "error": {
+            "category": "input", "code": "NEEDS_CLARIFICATION", "message": preview_grounding.ITEM}}
+
+    def _other_account(self):
+        return preview_grounding.mentions_other_account(self.messages[self._turn_start]["content"])
+
+    @observed("server_tool")
+    def _authorize(self, call, unavailable, args):
+        return tools.preview_return_request(unavailable, self.current_user_id, **args)
+
+    def check_access(self, conn):
+        """Supplement a missing preview only after a normal final answer."""
+        if self.tool_failed or self.preview_error or self.pending_plan:
+            return
+        target = preview_grounding.explicit_return(preview_grounding.user_turns(self.messages))
+        if target is None:
+            return
+        line, quantity = target
+        unavailable = tools.unavailable_line(conn, self.current_user_id, line)
+        if unavailable is None:
+            if self._other_account():
+                self.preview_error = preview_grounding.ITEM
+            return
+
+        key = "server-" + uuid4().hex
+        args = dict(order_line_id=line, quantity=quantity)
+        call = dict(id=key, type="function", source="server",
+                    function=dict(name="preview_return_request", arguments=json.dumps(args)))
+        result = self._authorize(call, unavailable, args)
+        error = result["error"] or {}
+        if error.get("category") == "system":
+            raise store.StoreError(error["code"])
+        if error.get("category") != "business" or error.get("code") != "FORBIDDEN":
+            raise RuntimeError("unexpected authorization result")
+        self.reason_code = error["code"]
+        self.preview_error = error["message"]
+        # The transcript protocol pairs an assistant dispatcher with a tool.
+        # This named server batch is audit-only, never an LLM request or reply.
+        self.messages[-1:-1] = [
+            dict(role="assistant", name="server_authorization", source="server",
+                 content=None, tool_calls=[call]),
+            dict(role="tool", source="server", tool_call_id=key,
+                 content=json.dumps(result, ensure_ascii=False)),
+        ]
+
     def _execute(self, call, *, connection=None):
+        args = call.get("arguments")
+        if call.get("name") == "preview_return_request" and isinstance(args, dict):
+            # The persisted function arguments must describe what we execute.
+            try:
+                recorded = json.loads(call.get("arguments_raw") or "{}")
+            except (TypeError, ValueError):
+                recorded = None
+            if (set(args) != {"order_line_id", "quantity"} or recorded != args
+                    or any(type(recorded[k]) is not type(v) for k, v in args.items())):
+                call = dict(call, parse_error=True)
         result, clear = super()._execute(call, connection=connection)
         error = result["error"] or {}
+        if error.get("category") == "system":
+            self.tool_failed = True
         if error.get("code") in {"TIMEOUT", "STORE_UNAVAILABLE"}:
             raise store.StoreError(error["code"])
         if call.get("name") == "preview_return_request":
-            self.preview_error = error.get("message")
+            self.preview_error = (preview_grounding.ITEM if error.get("code") == "INVALID_TOOL_CALL"
+                                  else error.get("message"))
             self.reason_code = error.get("code") if error.get("category") == "business" else None
             if result["ok"]:
                 # A repeated call for the same item and quantity cannot renew

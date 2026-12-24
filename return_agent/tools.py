@@ -1,4 +1,5 @@
 import hashlib
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from . import store
@@ -80,6 +81,19 @@ def compute_plan_hash(order_line, quantity):
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+@dataclass(frozen=True)
+class _UnavailableLine:
+    """One owner-filtered miss, scoped to the current authorization call."""
+    owner: str
+    line: int
+
+
+def unavailable_line(conn, owner, line):
+    if store.get_order_line(conn, line, owner) is not None:
+        return None
+    return _UnavailableLine(owner, line)
+
+
 def preview_return_request(conn, current_user_id, order_line_id, quantity):
     """校验并生成退货申请方案，不写入任何数据；current_user_id 由执行器注入。"""
     if not _is_valid_identity(current_user_id):
@@ -87,12 +101,19 @@ def preview_return_request(conn, current_user_id, order_line_id, quantity):
     if not isinstance(order_line_id, int) or isinstance(order_line_id, bool):
         return _error("input", "INVALID_ARGUMENT", "order_line_id 必须是整数")
 
-    try:
-        order_line = store.get_order_line(conn, order_line_id, current_user_id)
-    except store.StoreTimeout:
-        return _error("system", "TIMEOUT", "订单存储响应超时")
-    except store.StoreError:
-        return _error("system", "STORE_UNAVAILABLE", "订单存储暂不可用")
+    # The server-only fallback passes the negative lookup instead of a DB
+    # connection. It can never supply a row or authorize a positive preview.
+    if isinstance(conn, _UnavailableLine):
+        if (conn.owner, conn.line) != (current_user_id, order_line_id):
+            return _error("input", "INVALID_ARGUMENT", "授权查询与请求不匹配")
+        order_line = None
+    else:
+        try:
+            order_line = store.get_order_line(conn, order_line_id, current_user_id)
+        except store.StoreTimeout:
+            return _error("system", "TIMEOUT", "订单存储响应超时")
+        except store.StoreError:
+            return _error("system", "STORE_UNAVAILABLE", "订单存储暂不可用")
     if order_line is None:
         return _error("business", "FORBIDDEN", FORBIDDEN_MESSAGE)
 

@@ -79,7 +79,7 @@ def observed(kind):
             if target is None:
                 return func(agent, *args, **kwargs)
             call = args[0] if args else kwargs.get('call')
-            with target.span(kind, agent, call if kind == 'tool' else None) as span:
+            with target.span(kind, agent, call if kind in ('tool', 'server_tool') else None) as span:
                 span.result = func(agent, *args, **kwargs)
                 return span.result
 

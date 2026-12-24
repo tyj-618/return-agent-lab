@@ -76,7 +76,7 @@ def render(meta,s,rows):
         return '—' if x is None else f'{x:.3f}'
 
     for mode,g in [('全部',p)]+[(m,s['modes'][m]['performance']) for m in MODES]:
-        for field in ('case','action','agent','model','tool','queue_ms','worker_ms','wait_idle_ms'):
+        for field in ('case','action','agent','model','tool','model_tool','server_tool','queue_ms','worker_ms','wait_idle_ms'):
             for label,x in g[field].items():
                 if not x['samples'] and not x['missing']:
                     continue
@@ -88,6 +88,9 @@ def render(meta,s,rows):
         g = s['modes'][mode]['performance']
         lines.append(f"| {mode} | {g['usage']['calls']} | {g['retries']} | {sum(g['tools'].values())} |")
     lines.extend(['','实际工具调用总计 ' + str(sum(p['tools'].values())) + ' 次。',''])
+    origins = p['tool_sources']
+    lines.append(f"工具来源分为模型 {origins.get('model',0)}、服务端授权 {origins.get('server',0)}、"
+                 f"固定流程 {origins.get('fixed',0)}。tool 已包含各来源，耗时不可重复相加。")
     for name,n in sorted(p['tools'].items()):
         lines.append(f'- {name} × {n}')
     lines.extend(['','### 实际工具序列（按组合）',''])

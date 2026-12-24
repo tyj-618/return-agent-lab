@@ -41,7 +41,7 @@ class Meter(Recorder):
 
     @contextmanager
     def span(self,kind,agent=None,call=None):
-        if kind=='tool' and self.book.gate:
+        if kind in ('tool','server_tool') and self.book.gate:
             self.book.gate.before_tool()
         if kind=='agent':
             agent.max_llm_retries = self.book.c.agent_max_retries

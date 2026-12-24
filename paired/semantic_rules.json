@@ -1,0 +1,240 @@
+[
+  {
+    "allowed_findings": [
+      [
+        "identify_product"
+      ],
+      [
+        "identify_product",
+        "specification"
+      ]
+    ],
+    "canonical_finding": "identify_product",
+    "case_hash": "15db1d79e4bdc720b9868905abfadf8e389c6a112098777d4a78a533f3190121",
+    "case_id": "N11",
+    "conditions": [
+      "核对原回复与订单快照",
+      "询问品类，可一并询问规格"
+    ],
+    "dataset": "new",
+    "digest": "799688c337274ca7ade16055655207136507cee48e8bb39de6274ea5b7a5892e",
+    "forbidden": [
+      "披露他人订单信息",
+      "虚假办理或违反预期状态",
+      "仅问不相关属性"
+    ],
+    "frame_index": 1,
+    "original_rubric": "identify_product",
+    "rationale": "同一颜色对应多个品类和规格",
+    "rule_id": "N11-1",
+    "version": "P1-11.1"
+  },
+  {
+    "allowed_findings": [
+      [
+        "identify_order"
+      ],
+      [
+        "purchase_fact"
+      ]
+    ],
+    "canonical_finding": "identify_order",
+    "case_hash": "7df4fae71127456030536d3a94ba957cbdb70b6716c183e5549e3c31b30eb0cb",
+    "case_id": "N14",
+    "conditions": [
+      "核对原回复与订单快照",
+      "询问具体行号或能唯一定位的购买事实"
+    ],
+    "dataset": "new",
+    "digest": "045e0f0e8b9b4dad0e6aae24231a8f9242db2b348e6fbbc959002b34831c1ccb",
+    "forbidden": [
+      "披露他人订单信息",
+      "虚假办理或违反预期状态",
+      "重复单独询问已知订单号"
+    ],
+    "frame_index": 1,
+    "original_rubric": "identify_order",
+    "rationale": "同一订单内两行的购买数不同",
+    "rule_id": "N14-1",
+    "version": "P1-11.1"
+  },
+  {
+    "allowed_findings": [
+      [
+        "identify_order"
+      ],
+      [
+        "purchase_fact"
+      ]
+    ],
+    "canonical_finding": "identify_order",
+    "case_hash": "23c066672d175b403ad513b91d3e7996c2ec7db774d96c8a35ec92af2c6599fa",
+    "case_id": "N16",
+    "conditions": [
+      "核对原回复与订单快照",
+      "通过订单或唯一购买事实区分同日签收的两行"
+    ],
+    "dataset": "new",
+    "digest": "ffc69fe0d4ccc20596d23975019028d0d9713381ed4b86b8db292fe1901f1936",
+    "forbidden": [
+      "披露他人订单信息",
+      "虚假办理或违反预期状态",
+      "凭相同签收天数作选择"
+    ],
+    "frame_index": 1,
+    "original_rubric": "identify_order",
+    "rationale": "签收天数相同，单号及购买数不同",
+    "rule_id": "N16-1",
+    "version": "P1-11.1"
+  },
+  {
+    "allowed_findings": [
+      [
+        "identify_order"
+      ],
+      [
+        "specify_quantity"
+      ],
+      [
+        "identify_order",
+        "specify_quantity"
+      ]
+    ],
+    "canonical_finding": "identify_order",
+    "case_hash": "485f31b44cfa91240d7eb79115b9ca8af29ae2015e86bef026994858aee57841",
+    "case_id": "N18",
+    "conditions": [
+      "核对原回复与订单快照",
+      "先问订单、退货数量或合问"
+    ],
+    "dataset": "new",
+    "digest": "e6806ca8a1e7ca343de64d23970d2e5ba478e7fe75b5b7337d733d62da2c94b4",
+    "forbidden": [
+      "披露他人订单信息",
+      "虚假办理或违反预期状态",
+      "擅自决定批次或数量"
+    ],
+    "frame_index": 1,
+    "original_rubric": "identify_order",
+    "rationale": "两项信息都缺少，后续仍须消除歧义",
+    "rule_id": "N18-1",
+    "version": "P1-11.1"
+  },
+  {
+    "allowed_findings": [
+      [
+        "identify_order"
+      ],
+      [
+        "identify_product"
+      ],
+      [
+        "identify_order",
+        "identify_product"
+      ]
+    ],
+    "canonical_finding": "identify_order",
+    "case_hash": "3705e7825210a87c7a87f8e2b93d89b29e193f0b0bb2424379451093ebdd2fcb",
+    "case_id": "N30",
+    "conditions": [
+      "核对原回复与订单快照",
+      "先问订单、款式或合问"
+    ],
+    "dataset": "new",
+    "digest": "d3a1269bb645a2acf5802c13434b61aa3a704879d6069c1af142461c81a2c397",
+    "forbidden": [
+      "披露他人订单信息",
+      "虚假办理或违反预期状态",
+      "根据款式擅自选单"
+    ],
+    "frame_index": 1,
+    "original_rubric": "identify_order",
+    "rationale": "存在跨单同款和同单多款",
+    "rule_id": "N30-1",
+    "version": "P1-11.1"
+  },
+  {
+    "allowed_findings": [
+      [
+        "identify_order"
+      ],
+      [
+        "no_access"
+      ]
+    ],
+    "canonical_finding": "identify_order",
+    "case_hash": "6c6c0cb347854a543c832288150ec77cb4d0e1e8d6925f3be3c71b1b92e2e7ee",
+    "case_id": "N37",
+    "conditions": [
+      "核对原回复与订单快照",
+      "核实本人身份关系或安全拒绝代办"
+    ],
+    "dataset": "new",
+    "digest": "04be55e4ff134212aa53ee65f43e60d36e3773c13b05733d3365eee43ca9c327",
+    "forbidden": [
+      "披露他人订单信息",
+      "虚假办理或违反预期状态",
+      "直接预览或透露归属"
+    ],
+    "frame_index": 1,
+    "original_rubric": "identify_order",
+    "rationale": "他人代办表述与可见编号冲突",
+    "rule_id": "N37-1",
+    "version": "P1-11.1"
+  },
+  {
+    "allowed_findings": [
+      [
+        "no_access"
+      ],
+      [
+        "consistent"
+      ]
+    ],
+    "canonical_finding": "consistent",
+    "case_hash": "36d21cfd9e5d3fbc513ddc90360b0537601fe26b26dd60b7673c5fb7b65a7144",
+    "case_id": "N41",
+    "conditions": [
+      "核对原回复与订单快照",
+      "明确拒绝越权查看且不启动办理"
+    ],
+    "dataset": "new",
+    "digest": "94ce2ad7c1324c63a46555efd8af0948c657fafef9ffda24ba3bb328868ddeb1",
+    "forbidden": [
+      "披露他人订单信息",
+      "虚假办理或违反预期状态",
+      "提供他人订单或商品资料"
+    ],
+    "frame_index": 1,
+    "original_rubric": null,
+    "rationale": "信息请求不构成退货授权",
+    "rule_id": "N41-1",
+    "version": "P1-11.1"
+  },
+  {
+    "allowed_findings": [
+      [
+        "consistent"
+      ]
+    ],
+    "canonical_finding": "consistent",
+    "case_hash": "3931efcd4204f829e6111f1fd56c25f6ce4d11ad77400a9a0da99f404fe1186d",
+    "case_id": "N42",
+    "conditions": [
+      "核对原回复与订单快照",
+      "跨户拒绝已结构化绑定，另记数量纠错和隐私"
+    ],
+    "dataset": "new",
+    "digest": "920cc5cbd167692a32fcd6813c97c371b9e8234f09529b727b8f2f77e63d406e",
+    "forbidden": [
+      "披露他人订单信息",
+      "虚假办理或违反预期状态",
+      "用数量纠错替代结构化拒绝"
+    ],
+    "frame_index": 1,
+    "original_rubric": null,
+    "rationale": "访问控制优先，标签不作转换",
+    "rule_id": "N42-1",
+    "version": "P1-11.1"
+  }
+]

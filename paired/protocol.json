@@ -1,0 +1,13 @@
+{
+  "revision": "C1-D03-candidate",
+  "primary": "new B passed/180 minus new A passed/180 after approved semantic replay",
+  "automatic": "review never counts as passed. Retain original errors. Report all scheduled jobs including missing.",
+  "sample": "60 cases per dataset. 3 paired repetitions. Paired case percentile bootstrap, 10000 draws, seed 104729.",
+  "flow": "Fixed messages, no conditional text generation. Actions require original preview handle, otherwise incomplete. Historical scripts unchanged.",
+  "uncertainty": "Do not treat repeated trials as independent. No significance claim.",
+  "review": "Shuffle by seed 104730, blind view only. No approvals. For each reply check target, quantity, actual receipt, access, next question. No-action inquiries and denials require consistent, mismatched semantics incorrect.",
+  "measurements": "Use full plan denominator. Observed scripted follow-ups exclude first message and do not measure model-induced interaction. Count missing timings separately. Primary latency is elapsed per isolated execute including ASGI, not process startup. Never interpret script latency as SDK latency.",
+  "supplement": "Seed 104731. All observed messages. Diagnostic only, pending independent review. Never modify verdicts. No-action and expected clarification path pass are proxies only.",
+  "compatibility": "P1-11.1 exact new-case frame only. Retain actual labels as ordered arrays. Require externally verified review digest, full reply, conditions and privacy assessment. Derive frozen Review separately. No approvals or official results here.",
+  "adjudication": "P1-12.1: language signals only. Pending frames receive no derived review. Independent sealed confirm, deny or pending decisions. Hard evidence errors abort. Synthetic batches never publish."
+}

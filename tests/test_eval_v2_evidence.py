@@ -98,7 +98,9 @@ class ToolTests(unittest.TestCase):
 
     def test_same_reason_different_lines(self):
         for mode in ('http_agent','legacy_agent'):
-            f,_ = self.sequence(mode,[(501,1),(99999,1)])
+            # HTTP only binds a refusal to the user's explicit target.
+            text = '帮我退订单行99999的1件' if mode=='http_agent' else None
+            f,_ = self.sequence(mode,[(501,1),(99999,1)],text=text)
             self.assertEqual(f.decision,dict(line=99999,quantity=1,reason='FORBIDDEN'))
 
     def test_different_reasons(self):

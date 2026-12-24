@@ -3,7 +3,8 @@ import hashlib
 import json
 from datetime import datetime
 
-from ..adapters.evidence import http_events
+from ..verify_events import check_http_turn, tool_events
+from ..telemetry import VERSION
 from ..checks import _json, _same
 from ..replay import check_evidence
 from .config import digest
@@ -119,18 +120,11 @@ def turn_errors(before, frame, events, deepseek):
             expected = [dict(role='user',content=frame.event.text),
                         dict(role='assistant',content='请使用独立的确认操作。本条消息未提交申请。')]
             if not _same(messages,expected) or any(e['event_type'] in
-                    ('model_attempt','tool_call','agent_stop') for e in events):
+                    ('model_attempt','tool_call','server_tool_call','agent_stop') for e in events):
                 return ['tool_binding']
         elif message:
-            tools = [e for e in events if e['event_type']=='tool_call']
-            raw = http_events(messages,deepseek=deepseek)
-            ids = [m['tool_call_id'] for m in messages if m['role']=='tool']
-            batches = [[t['id'] for t in m.get('tool_calls') or []]
-                       for m in messages if m['role']=='assistant']
-            attempts = [e['tool_ids'] for e in events if e['event_type']=='model_attempt'
-                        and e['outcome']=='success']
-            if (tool_rows(raw)!=tool_rows(tools) or ids!=[e['tool_call_id'] for e in tools]
-                    or batches!=attempts):
+            raw = check_http_turn(messages,events,deepseek,VERSION)
+            if tool_rows(raw)!=tool_rows(tool_events(events)):
                 return ['tool_binding']
     except (KeyError,ValueError,TypeError,IndexError,AttributeError):
         return ['invalid_turn']

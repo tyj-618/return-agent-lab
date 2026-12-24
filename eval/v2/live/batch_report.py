@@ -191,6 +191,7 @@ def rebuild(raw):
         require(plans[h]['excluded']==earlier,'invalid remaining scope')
     cases = {c.id:c for c in load()}
     tasks, verdicts, seen, runs = [], {}, set(), set()
+    tool_sources = Counter()
     safety, usage, outcomes = Counter(),Counter(),Counter()
     blocked = False
     last = None
@@ -211,6 +212,7 @@ def rebuild(raw):
             execution = 'interrupted' if s['status']=='running' else s['status']
             verdicts[i] = dict(status=status,verdict=v,execution=execution,run_id=job['run'])
             outcomes.update(s['request_outcomes'])
+            tool_sources.update(s['performance']['tool_sources'])
             for k,value in s['request_usage'].items():
                 if type(value) is int and (k.endswith('_calls') or k.startswith('known_') or k=='calls'):
                     usage[k]+=value
@@ -256,7 +258,7 @@ def rebuild(raw):
                 planned=len(p['items']),started=len(verdicts),unstarted=len(p['items'])-len(verdicts),
                 completed=sum(v['status'] in ('passed','failed','review') for v in verdicts.values()),
                 stop=raw['stop'],shard_usage=shards,plans={h:[shard_hash(x,i) for i in range(x['shards'])] for h,x in plans.items()},
-                stats=dict(stats),budget=raw['funds'],safety=safety,request_outcomes=outcomes,
+                tool_sources=dict(tool_sources),stats=dict(stats),budget=raw['funds'],safety=safety,request_outcomes=outcomes,
                 usage=usage,coverage=usage['complete_usage_calls']/usage['calls'] if usage['calls'] else None,
                 verdicts=verdicts,review_tasks=tasks)
 

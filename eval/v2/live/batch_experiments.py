@@ -232,8 +232,8 @@ def matrix_run(root,name):
 
 def business(data):
     row, = data['rows']
-    tools = [[e[k] for k in ('frame_index','name','category','code','outcome')]
-             for e in row['events'] if e['event_type']=='tool_call']
+    tools = [[e[k] for k in ('frame_index','event_type','name','category','code','outcome')]
+             for e in row['events'] if e['event_type'] in ('tool_call','server_tool_call')]
     frames = []
     omit = {'created_at','updated_at','expires_at','session_id','request_id','confirmation_id',
             'preview_id','plan_hash'}

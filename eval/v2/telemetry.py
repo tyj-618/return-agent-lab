@@ -1,6 +1,8 @@
 """Per-combination measurements. No prompts, arguments, user IDs or exception text."""
 import asyncio
+import hashlib
 import inspect
+import json
 import time
 from contextlib import contextmanager
 from copy import deepcopy
@@ -10,7 +12,24 @@ from types import SimpleNamespace
 from return_agent.llm import usage_fields
 from return_agent.trace import observer
 
-VERSION = 'r09a.2'
+LEGACY_VERSION = 'r09a.2'
+VERSION = 'r10b.1'
+
+
+def fingerprint(value):
+    # Bind the exact wire arguments or the complete JSON result without logging either.
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def call_hash(call):
+    return fingerprint([call.get('id'), call.get('name'), call.get('arguments_raw') or '{}'])
+
+
+def wire_hash(call):
+    fn = call['function']
+    return fingerprint([call['id'], fn['name'], fn['arguments']])
+
+
 SUBSETS = ('cached_tokens', 'reasoning_tokens')
 TOKENS = ('prompt_tokens', 'completion_tokens', 'total_tokens')
 
@@ -94,7 +113,13 @@ class Recorder:
             if (self.executor_outcome=='MODEL_TIMEOUT' and event['event_type']=='model_attempt'
                     and event['outcome']=='cancelled'):
                 event['outcome'] = 'deadline'
-        self.emit('frame_finished', kind=frame.event.kind, duration_ms=self.duration,
+        # Preserve the observation even when publication rolls back and no
+        # chat_turns record exists. A digest is a consistency check, not a signature.
+        extra = {}
+        if self.identity['mode']=='http_agent':
+            extra['server_spans'] = [fingerprint(e) for e in self.events[self.offset:]
+                                     if e['event_type']=='server_tool_call']
+        self.emit('frame_finished', **extra, kind=frame.event.kind, duration_ms=self.duration,
                   queue_ms=self.queue, worker_ms=self.worker, wait_idle_ms=self.idle,
                   http=frame.http, status=status, executor_outcome=self.executor_outcome)
         self.trace = self.agent = None
@@ -130,14 +155,21 @@ class Recorder:
             if isinstance(error,TimeoutError) or getattr(error,"code",None)=="MODEL_TIMEOUT":
                 reason = 'timeout'
             self.emit('agent_stop', stop_reason=reason, **fields)
-        elif kind == 'tool':
-            detail = (result[0]['error'] if result else None) or {}
+        elif kind in ('tool', 'server_tool'):
+            server = kind == 'server_tool'
+            value = result if server or not result else result[0]
+            detail = (value or {}).get('error') or {}
+            if self.identity['mode'] == 'http_agent':
+                fields.update(source='server' if server else 'model',
+                              arguments_hash=wire_hash(call) if server else call_hash(call),
+                              result_hash=fingerprint(value))
             code = detail.get('code')
             category = detail.get('category')
             status = 'system_error' if error else outcome(category,code)
-            if call.get('name') not in agent.allowed_tools:
+            name = call['function']['name'] if server else call.get('name')
+            if name not in agent.allowed_tools:
                 status = 'forbidden'
-            self.emit('tool_call', name=call.get('name'), tool_call_id=call.get('id'),
+            self.emit('server_tool_call' if server else 'tool_call', name=name, tool_call_id=call.get('id'),
                       outcome=status, category=category, code=code, **fields)
         else:
             self.attempt = self.attempt+1 if self.step == agent._step else 1
@@ -146,6 +178,8 @@ class Recorder:
             usage = usage_fields(response.get('usage'))
             if agent.control and agent.control.remaining() <= 0 and state != 'cancelled':
                 state = 'deadline'
+            if self.identity['mode'] == 'http_agent':
+                fields['tool_hashes'] = [call_hash(t) for t in response.get('tool_calls') or []]
             self.emit('model_attempt', attempt_index=self.attempt, outcome=state,
                       model_name=call, finish_reason=response.get('finish_reason'),
                       tool_ids=[t.get('id') for t in response.get('tool_calls') or []],

@@ -102,11 +102,20 @@ def performance(rows, price=None):
     samples = [(e,r['status']=='passed') for r in supported for e in r['events']]
     events = [e for e,_ in samples]
     calls = [e for e in events if e['event_type']=='model_attempt']
-    tools = [e for e in events if e['event_type']=='tool_call']
-    stages = {key:[] for key in ('model','tool','agent','action','message')}
+    tools = [e for e in events if e['event_type'] in ('tool_call','server_tool_call')]
+    def source(e):
+        if e['event_type']=='server_tool_call':
+            return 'server'
+        return 'fixed' if e['mode']=='fixed_flow' else 'model'
+    stages = {key:[] for key in ('model','tool','model_tool','server_tool','agent','action','message')}
     for event, passed in samples:
         kind = event['event_type']
-        if kind in ('model_attempt','tool_call','agent_stop'):
+        if kind in ('tool_call','server_tool_call'):
+            stages['tool'].append((event,passed))
+            origin = source(event)
+            if origin!='fixed':
+                stages[origin+'_tool'].append((event,passed))
+        elif kind in ('model_attempt','agent_stop'):
             stages[kind.split('_')[0]].append((event,passed))
         elif kind=='frame_finished' and event['kind'] not in ('advance','change'):
             stages['action'].append((event,passed))
@@ -130,10 +139,11 @@ def performance(rows, price=None):
                 pass_rate=counts['passed']/len(supported) if supported else None,
                 retries=sum(e['attempt_index']>1 for e in calls),usage=usage(calls,price),
                 outcomes=dict(Counter(e['outcome'] for e in calls)),
+                tool_sources=dict(Counter(map(source,tools))),
                 tools=dict(Counter(e['name'] for e in tools)),
                 tool_outcomes=dict(Counter(e['outcome'] for e in tools)),
                 sequences=dict(Counter(' → '.join(e['name'] for e in r['events']
-                                                  if e['event_type']=='tool_call') or '—' for r in supported)),
+                                                  if e['event_type'] in ('tool_call','server_tool_call')) or '—' for r in supported)),
                 **timing_stats)
 
 
@@ -179,7 +189,7 @@ def case_row(case, mode, obs, verdict, events):
     return dict(case_id=case.id,mode=mode,split=case.split,terminal=terminal,reason=obs.reason,
                 frames=len(frames),expected_frames=len(case.turns),database=database(facts) if facts else None,
                 stops=[e['stop_reason'] for e in events if e['event_type']=='agent_stop'],
-                tools=[e['name'] for e in events if e['event_type']=='tool_call'],
+                tools=[e['name'] for e in events if e['event_type'] in ('tool_call','server_tool_call')],
                 duration_ms=events[-1]['duration_ms'] if events else None,
                 usage=usage([e for e in events if e['event_type']=='model_attempt']),
                 **verdict.model_dump())

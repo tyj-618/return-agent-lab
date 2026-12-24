@@ -424,3 +424,43 @@ def clarification(turns, rows, line_id, quantity):
     if amount is None and row["purchased_qty"] == 1:
         amount = 1
     return None if amount == quantity else QUANTITY
+
+
+# A denial has no owner-visible catalog row to disambiguate the user's
+# words. Require a literal line and count, never infer them from the model.
+OTHER_ACCOUNT = re.compile(r"(?:另一个|其他|其它|别人|他人|另一)(?:的)?(?:账号|账户|用户)")
+_LINE = re.compile(r"(?:订单行号?|行号|行)[:为是]?([1-9][0-9]{0,18})|([1-9][0-9]{0,18})(?:这|那)?一?行")
+_ACTION = r"(?:请)?(?:帮我|给我|我要|我想|想|要|申请|办理|改)?退(?:货)?"
+
+
+def mentions_other_account(text):
+    return bool(OTHER_ACCOUNT.search(_compact(text)))
+
+
+def explicit_return(turns):
+    """Only self-contained requests or adjacent, complementary short answers."""
+    if not turns:
+        return None
+    text = _compact(turns[-1]).strip("。,!")
+    if len(turns) > 1:
+        prior = _compact(turns[-2]).strip("。,!")
+        if ((_LINE.fullmatch(text) and re.fullmatch(rf"{_ACTION}(?:{NUMBER}){UNIT}", prior))
+                or (AMOUNT.fullmatch(text) and
+                    (re.fullmatch(rf"{_ACTION}(?:{_LINE.pattern})", prior)
+                     or re.fullmatch(rf"(?:{_LINE.pattern}){_ACTION}", prior)))):
+            text = prior + "," + text
+    text = OTHER_ACCOUNT.sub("O", text)
+    line = _LINE.search(text)
+    amount = AMOUNT.search(text)
+    if not line or not amount or len(amount[1]) > 19 or RESTRICT.search(text) or INQUIRY.search(text):
+        return None
+    # Match the entire request, leaving no space for extra references,
+    # exclusions, quotations, conditions, or an unrelated purchased count.
+    shape = _LINE.sub("L", AMOUNT.sub("Q", text))
+    target = r"(?:换成|改成)?(?:O的?)?L"
+    if not re.fullmatch(rf"(?:{target},?{_ACTION},?Q|{_ACTION}{target}的?,?Q|{_ACTION}Q,?{target})", shape):
+        return None
+    key = int(line[1] or line[2])
+    qty = _number(amount[1])
+    if key <= 2**63 - 1 and qty and qty <= 2**63 - 1:
+        return key, qty

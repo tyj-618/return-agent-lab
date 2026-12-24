@@ -171,6 +171,7 @@ class SessionService:
         agent = PreviewAgent(self.model, conn, op.owner, op.trace_id, self.clock,
                              context_builder=self.context_builder,
                              context_observer=self.context_observer, control=op.control)
+        agent.session_id = op.sid
         agent.messages.extend(history)
         return agent
 
@@ -186,6 +187,11 @@ class SessionService:
         if result["stop_reason"] != "final_answer" or not isinstance(result["text"], str):
             raise ServiceError(503, "AGENT_UNAVAILABLE", "对话暂不可用")
 
+        if agent.preview_error and (agent.reason_code is None or "预览" in result["text"]):
+            reply = "未生成退货预览。" + agent.preview_error
+            agent.messages[-1]["content"] = reply
+            return reply, agent.messages[agent._turn_start:], None, agent.reason_code
+
         preview = None
         if agent.preview_at and agent.pending_plan:
             plan = agent.pending_plan
@@ -195,6 +201,6 @@ class SessionService:
                     or tools.compute_plan_hash(line, plan["quantity"]) != plan["plan_hash"]
                     or line["product_name"] != agent.preview_product_name):
                 raise ServiceError(409, "PLAN_CHANGED", "订单已变化，请重新预览")
-            preview = PreviewSnapshot(**plan, product_name=agent.preview_product_name,
+            preview = PreviewSnapshot(**plan, evidence=agent.evidence, product_name=agent.preview_product_name,
                                       created_at=agent.preview_at.astimezone(timezone.utc))
         return result["text"], agent.messages[agent._turn_start:], preview, agent.reason_code

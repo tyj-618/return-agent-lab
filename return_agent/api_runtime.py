@@ -6,7 +6,7 @@ from contextlib import closing
 from copy import deepcopy
 from uuid import uuid4
 
-from . import store
+from . import preview_grounding, store
 from .agent import Agent, ModelCall
 from .context import ContextBudgetExceeded, ContextBuilder
 from .tool_schemas import TOOL_SCHEMAS
@@ -14,9 +14,8 @@ from .trace import Tracer, observed
 
 READ_TOOLS = frozenset({"query_orders", "get_return_policy", "preview_return_request"})
 PROMPT = (
-    "你是退货预览助手。只查询本人的订单和规则，信息不全或有歧义时先澄清。"
-    "必须使用 preview_return_request 判断可退性和数量。仅依据工具结果回答，"
-    "不能提交，也不能声称已经提交。请用中文简洁回复。"
+    "你是退货预览助手。仅查本人订单。编号精确匹配，商品或数量不明先澄清，勿猜。"
+    "用 preview_return_request 判断可退性和数量。仅据工具中文简答，不得提交或声称已提交。"
 )
 
 
@@ -39,6 +38,9 @@ class PreviewAgent(Agent):
         self.preview_product_name = None
         self.reason_code = None
         self._first_plans = {}
+        self.preview_error = None
+        self.evidence = ()
+        self.session_id = None
 
     def _record_context(self, stats):
         event = dict(stats, trace_id=self.tracer.run_id, step=self._step)
@@ -89,12 +91,29 @@ class PreviewAgent(Agent):
             self._check_execution()
             return self._execute(call, connection=conn)
 
+    def _preview(self, conn, line_id, quantity):
+        result = super()._preview(conn, line_id, quantity)
+        if not result["ok"]:
+            return result
+        # Repeat reads may observe a rename. The first verified snapshot is
+        # pinned and will still be compared at both publication boundaries.
+        if (line_id, quantity) in self._first_plans:
+            return result
+        self.evidence = preview_grounding.user_turns(self.messages)
+        reason = preview_grounding.check(
+            conn, self.current_user_id, self.session_id, self.evidence, line_id, quantity, self.wall_clock)
+        if reason:
+            return {"ok": False, "data": None, "error": {
+                "category": "input", "code": "NEEDS_CLARIFICATION", "message": reason}}
+        return result
+
     def _execute(self, call, *, connection=None):
         result, clear = super()._execute(call, connection=connection)
         error = result["error"] or {}
         if error.get("code") in {"TIMEOUT", "STORE_UNAVAILABLE"}:
             raise store.StoreError(error["code"])
         if call.get("name") == "preview_return_request":
+            self.preview_error = error.get("message")
             self.reason_code = error.get("code") if error.get("category") == "business" else None
             if result["ok"]:
                 # A repeated call for the same item and quantity cannot renew

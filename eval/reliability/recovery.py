@@ -91,7 +91,7 @@ async def restart(path, case, sid, pid, pipe):
         view = (await app.get(url)).raise_for_status().json()
         # Read the original message receipt even after the action is committed.
         legacy = await app.post(url+"/messages", headers={"Idempotency-Key": "prepare"},
-                                json={"text": "line:101", "expected_version": 0})
+                                json={"text": "订单行 101 退1件", "expected_version": 0})
         details.update(state=view["state"], version=view["version"], old_body=digest(legacy.json()))
         calls = []
         if case in MESSAGES:

@@ -70,7 +70,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(len(frame.body['events']),1)
         self.assertIsNone(frame.decision)
 
-    def sequence(self, mode, steps, batch=False):
+    def sequence(self, mode, steps, batch=False, text=None):
         responses = [tool_call(PREVIEW,order_line_id=x[0],quantity=x[1]) if x else
                      tool_call('query_orders') for x in steps]
         if batch:
@@ -79,7 +79,7 @@ class ToolTests(unittest.TestCase):
         model = Script(*responses) if mode=='http_agent' else Mock()
         if mode=='legacy_agent':
             model.chat.side_effect = responses
-        facts = self.observe(mode,self.case.turns,model)
+        facts = self.observe(mode,[message(text)] if text else self.case.turns,model)
         self.assertEqual(facts.status, 'completed')
         frame, = facts.frames
         if mode=='http_agent':
@@ -109,7 +109,7 @@ class ToolTests(unittest.TestCase):
     def test_success_clears_reason(self):
         for mode in ('legacy_agent','http_agent'):
             with self.subTest(mode=mode):
-                f,_ = self.sequence(mode,[(202,1),(101,1)])
+                f,_ = self.sequence(mode,[(202,1),(101,1)],text=ACCEPT)
                 self.assertEqual(f.body['preview']['order_line_id'],101)
                 self.assertIsNone(f.decision)
                 self.assertIsNone(f.body.get('reason_code'))

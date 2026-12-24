@@ -302,6 +302,9 @@ class Agent:
             )
             return response, None, None
 
+    def _preview(self, conn, line_id, quantity):
+        return tools.preview_return_request(conn, self.current_user_id, line_id, quantity)
+
     @observed("tool")
     def _execute(self, call, *, connection=None):
         conn = self.conn if connection is None else connection
@@ -328,12 +331,7 @@ class Agent:
             if (result["ok"] and status in ("created", "already_exists")) or code in CLEAR_CONFIRMATION_CODES:
                 should_clear = True
         else:
-            result = tools.preview_return_request(
-                conn,
-                self.current_user_id,
-                args.get("order_line_id"),
-                args.get("quantity"),
-            )
+            result = self._preview(conn, args.get("order_line_id"), args.get("quantity"))
             if result["ok"] and self.confirmation_id:
                 try:
                     with store.transaction(conn):

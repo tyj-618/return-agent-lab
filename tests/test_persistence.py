@@ -423,7 +423,7 @@ service.message(sid, "U001", "k", text, 0, "committed")
         with patch.object(self.model, "chat", side_effect=[
                 tool_call("preview_return_request", order_line_id=102, quantity=1),
                 {"text": "上一次预览"}]):
-            first = await self.send(self.a)
+            first = await self.send(self.a, "订单行102退1件")
         self.assertEqual(first.json()["preview"]["order_line_id"], 102)
         previous = await self.read(self.a), self.turns()
         receipt = self.sql("SELECT response_json FROM operations WHERE op_key='k'")
@@ -488,7 +488,7 @@ service.message(sid, "U001", "k", text, 0, "committed")
         with patch.object(self.model, "chat", side_effect=[
                 tool_call("preview_return_request", order_line_id=102, quantity=1),
                 {"text": "此前方案"}]):
-            self.assertEqual((await self.send(self.a)).status_code, 200)
+            self.assertEqual((await self.send(self.a, "订单行102退1件")).status_code, 200)
         previous = await self.read(self.a), self.turns()
         commit = SQLiteSessions.commit
         writes = []
@@ -714,7 +714,7 @@ service.message(sid, "U001", "k", text, 0, "committed")
             with patch.object(self.model, "chat", side_effect=[
                     tool_call("preview_return_request", order_line_id=102, quantity=1),
                     {"text": "此前方案"}]):
-                self.assertEqual((await self.send(self.a)).status_code, 200)
+                self.assertEqual((await self.send(self.a, "订单行102退1件")).status_code, 200)
             version = 1
         before = await self.read(self.a), self.turns(), self.previews()
         receipts = self.sql("SELECT response_json FROM operations WHERE status='succeeded'")

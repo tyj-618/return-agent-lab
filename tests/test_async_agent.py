@@ -31,8 +31,8 @@ class DifferentialTests(unittest.IsolatedAsyncioTestCase):
             for name, value in limits.items():
                 setattr(agent, name, value)
             try:
-                result = (await agent.run_async("question", seeded_conn, asyncio.to_thread)
-                          if native else agent.run("question"))
+                result = (await agent.run_async("订单行101退1件", seeded_conn, asyncio.to_thread)
+                          if native else agent.run("订单行101退1件"))
             except (ContextProtocolError, ContextBudgetExceeded, TimeoutError) as exc:
                 result = type(exc)
             finally:

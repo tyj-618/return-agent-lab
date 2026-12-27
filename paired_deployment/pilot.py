@@ -36,7 +36,7 @@ def plan(price):
     expected = snapshot(price['fetched'], price['chat_fetched'], price['sources'])
     require(digest(price) == digest(expected), 'unsupported tariff')
     p = candidate('pilot')
-    require(p.pop('plan_hash') == '438c6244f3c344c4395fa63bc9f8cf999174a95e126a1b241ada79a2d303d5c5',
+    require(p.pop('plan_hash') == '8ae41d2afa9e017f18df4debbb095d9a11585ed627b9bf26ad53d24b34fb7b13',
             'B1 pilot drift')
     p.update(schema='admission.1', campaign='B2-pilot', base=BASE, tree=TREE,
              output_directory='B2-pilot', source_digest=source(),

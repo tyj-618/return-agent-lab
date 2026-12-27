@@ -11,7 +11,7 @@ from eval.v2.live.deepseek_sdk import IDENT, disposition, shape
 from eval.v2.live.deepseek_price import normalize, cost, HIT, MISS
 from eval.v2.offline_model import decide
 from paired.core import digest, require
-from .plan import PRICE, URL, measure
+from .plan import PRICE, URL, measure, response_policy
 
 
 def response(request):
@@ -81,12 +81,29 @@ def parse(wire, request):
     d = wire['data']
     if wire['status']!=200 or not isinstance(d,dict):
         return out
-    if d.get('model')!=PRICE['expected_version']:
+    policy = response_policy()
+    alias, version = policy['request'], policy['version']
+    returned = d.get('model')
+    if (request.get('model') != alias or PRICE['model'] != alias or
+            PRICE['expected_version'] != version or type(returned) is not str or
+            returned not in (alias, version)):
         return dict(out,error='model_drift')
+    # Keep provenance in settlement evidence, outside the worker's business result.
+    out['identity'] = dict(requested=alias, returned=returned, expected_version=version,
+                           kind='alias' if returned == alias else 'exact_version',
+                           version_reported=returned == version,
+                           source=policy['source'], policy=policy['policy'])
     try:
         u = d['usage']
         keys = ('prompt_tokens','completion_tokens','total_tokens',HIT,MISS)
         if any(type(u[k]) is not int or u[k]<0 for k in keys):
+            return out
+        # Optional details may be absent, but an explicit null is not a count.
+        for group in ('prompt_tokens_details', 'completion_tokens_details'):
+            details = u.get(group, {})
+            if not isinstance(details, dict) or any(v is None for v in details.values()):
+                return out
+        if any(k in u and u[k] is None for k in ('cached_tokens', 'reasoning_tokens')):
             return out
         normalized = normalize(u)
         value = cost(normalized,'peak')

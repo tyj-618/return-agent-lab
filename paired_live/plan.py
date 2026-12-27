@@ -18,6 +18,13 @@ PILOT = ('C10','C02','C08','H07','H12','H20')
 CLOCK = '2026-12-24T14:00:00+08:00'
 
 
+def response_policy():
+    # Bound into the signed config. A reported alias cannot attest the build.
+    return dict(policy='flash-response.1', request='deepseek-flash',
+                version='DeepSeek-V4.1-Flash-1214',
+                source='https://api-docs.deepseek.com/zh-cn/quick_start/pricing/')
+
+
 def body(messages, tools):
     return dict(model='deepseek-flash', temperature=0, stream=False, max_tokens=512,
                 thinking={'type':'disabled'}, messages=messages, tools=tools)
@@ -43,7 +50,7 @@ def make(kind='sdk_mock', scope=None):
     if pilot:
         jobs = [dict(j,shard=1) for j in jobs if j['case_id'] in PILOT and j['repetition']==1]
     files = {p.name:digest(p.read_bytes()) for p in ROOT.glob('*.py')}
-    model = dict(endpoint=URL,version=PRICE['expected_version'],sdk=version('openai'),
+    model = dict(response_policy=response_policy(), endpoint=URL,version=PRICE['expected_version'],sdk=version('openai'),
                  httpx=version('httpx'),sdk_retries=0,agent_retries=0,concurrency=1,
                  timeout=10,engine='native_async',**body([],[]))
     budget = dict(project='20',target='0.20' if pilot else '5', threshold='0.15' if pilot else '4',
